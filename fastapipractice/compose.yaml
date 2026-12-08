@@ -1,0 +1,15 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: fastapi-postgres
+    environment:
+      POSTGRES_USER: fastapi
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: fastapidb
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
