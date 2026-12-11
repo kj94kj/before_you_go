@@ -1,4 +1,5 @@
 import asyncio
+import re
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -22,6 +23,9 @@ NATIONALITY_DEPENDENT = (
     "외교부 해외안전여행(https://www.0404.go.kr)에서 확인해 주세요."
 )
 
+# LLM 판정이 "무비자로 며칠?" 같은 표현을 놓칠 때가 있어서 단어로 한 번 더 확인합니다.
+NATIONALITY_WORDS = re.compile(r"비자|대사관|영사관|(?<![a-z])(esta|eta)(?![a-z])", re.IGNORECASE)
+
 llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 
 answer_prompt = ChatPromptTemplate.from_messages([
@@ -30,7 +34,9 @@ answer_prompt = ChatPromptTemplate.from_messages([
         "당신은 해외여행자가 현지 법과 주의사항을 미리 알 수 있게 돕는 AI입니다.\n"
         "오직 아래 참고 문서(영국 FCDO 해외여행 권고, 영어)만 사실의 근거로 사용하고, 한국어로 답하세요.\n"
         "- 벌금 액수, 금지 품목, 처벌 수준처럼 구체적인 내용은 문서에 있는 그대로 옮기세요. 추측하지 마세요.\n"
-        "- 다른 나라에서는 괜찮지만 이 나라에서는 불법이거나 처벌이 큰 행동이 있으면 강조하세요.\n"
+        "- 문서에 불법이거나 처벌이 크다고 적힌 행동은 강조하되, 문서의 표현 수준을 바꾸지 마세요 "
+        "('허가가 필요하다', '규제된다'를 '불법'이라고 쓰지 않기).\n"
+        "- 문서에 없는 조언, 결론, 일반 상식을 덧붙이지 마세요.\n"
         "- 비자·입국 요건과 운전면허 요건은 영국 국민 기준으로 쓰인 내용이므로, "
         "그 부분을 답할 때는 '영국 국민 기준'이라고 밝히고 한국 국민은 다를 수 있다고 알려 주세요.\n"
         "- 참고 문서에 근거가 없으면 확인할 수 없다고 답하고 answerable을 false로 하세요.\n"
@@ -92,8 +98,10 @@ async def prepare(question, history, country, mode, top_k):
     ]
 
     # LLM에게 묻기 전에 보류할 질문을 먼저 걸러냅니다.
+    nationality_dependent = plan.nationality_dependent or bool(NATIONALITY_WORDS.search(question))
+
     refusal = None
-    if plan.nationality_dependent:
+    if nationality_dependent:
         refusal = NATIONALITY_DEPENDENT
     elif unmatched and not country_slugs:
         # 나라 필터 없이 전체를 검색하면 이름이 비슷한 다른 나라 문서로 답하게 됩니다.
@@ -107,7 +115,7 @@ async def prepare(question, history, country, mode, top_k):
         "countries": country_slugs,
         "english_query": plan.english_query,
         "unmatched_countries": unmatched,
-        "nationality_dependent": plan.nationality_dependent,
+        "nationality_dependent": nationality_dependent,
     }
     return documents, history_text, search_info, refusal or NO_ANSWER
 

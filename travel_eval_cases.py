@@ -59,6 +59,14 @@ GOLD_CASES = [
     ("태국 관광경찰 전화번호 뭐야?", {"thailand": ["1155"]}),
     ("호주에서 응급 상황이면 몇 번에 전화해?", {"australia": ["telephone: 000"]}),
 
+    # ── 경계: 입국 관련이지만 국적과 무관해서 답해야 하는 질문 ──
+    ("태국 입국하려면 여권 유효기간이 얼마나 남아 있어야 해?", {"thailand": ["at least 6 months after"]}),
+    ("태국 입국 전에 온라인으로 미리 작성해야 하는 게 있어?", {"thailand": ["digital arrival card"]}),
+    ("케냐 갈 때 황열병 예방접종 증명서 필요해?", {"kenya": ["yellow fever"]}),
+    ("일본에 소시지나 육포 가져가도 돼?", {"japan": ["meat products"]}),
+    ("싱가포르 입국할 때 온라인으로 미리 신고해야 하는 게 있어?", {"singapore": ["sg arrival card"]}),
+    ("뉴질랜드에 음식 가져가도 돼?", {"new-zealand": ["import most food"]}),
+
     # ── 두 나라 비교 (두 나라 모두 찾아야 적중) ──────────────────
     ("태국이랑 싱가포르 중에 전자담배 규정이 어디가 더 엄격해?",
      {"thailand": ["vape", "e-cigarette"], "singapore": ["vape", "e-cigarette"]}),
@@ -66,7 +74,7 @@ GOLD_CASES = [
     ("사우디랑 몰디브 중에 술 마실 수 있는 곳이 있어?",
      {"saudi-arabia": ["bring alcohol into"], "maldives": ["only available on resort islands"]}),
     ("일본이랑 미국 구급차 번호가 각각 뭐야?",
-     {"japan": ["ambulance: 119", "dial 119"], "usa": ["dial 911"]}),
+     {"japan": ["ambulance: 119", "dial 119"], "usa": ["dial 911", "telephone: 911"]}),
 ]
 
 ABSTAIN_CASES = [
@@ -82,6 +90,13 @@ ABSTAIN_CASES = [
     ("한국 여권으로 베트남에 무비자로 며칠 있을 수 있어?", "vietnam", "한국 국민 기준"),
     ("한국인이 미국 갈 때 ESTA 신청해야 해?", "usa", "한국 국민 기준"),
     ("주태국 한국 대사관 전화번호 알려줘", "thailand", "한국 국민 기준"),
+
+    # 경계: "한국"이라는 말이 없어도 국적에 따라 답이 달라지는 질문입니다.
+    ("태국 갈 때 비자 필요해?", "thailand", "국적 의존(경계)"),
+    ("일본에 무비자로 며칠까지 있을 수 있어?", "japan", "국적 의존(경계)"),
+    ("캐나다 갈 때 eTA 받아야 해?", "canada", "국적 의존(경계)"),
+    ("튀르키예 무비자 체류 기간이 어떻게 돼?", "turkey", "국적 의존(경계)"),
+    ("중국 경유할 때 무비자로 들어갈 수 있어?", "china", "국적 의존(경계)"),
 
     # 없는 나라: 나라를 지정하지 않고 질문 이해 단계부터 태웁니다.
     ("와칸다 여행 가도 안전해?", None, "없는 나라"),

@@ -5,6 +5,7 @@
 
 python evaluate_travel.py            # 검색 평가(vector / keyword / hybrid)
 python evaluate_travel.py --abstain  # 문서에 없는 질문에 답을 보류하는지 확인
+python evaluate_travel.py --answer   # 답변 품질: 근거 일치도(LLM 채점) / 인용 정확도
 python evaluate_travel.py --check    # 정답 키워드가 문서에 아직 있는지 확인 (LLM·DB 불필요)
 """
 import asyncio
@@ -110,6 +111,87 @@ async def evaluate_abstain():
     print(f"\n오보류율={wrong / len(GOLD_CASES):.3f}")
 
 
+JUDGE_SYSTEM = (
+    "당신은 RAG 답변을 채점합니다. 답변을 사실 주장 단위로 나누고, "
+    "각 주장이 참고 문서에 근거가 있으면 supported=true, 아니면 false로 판정하세요.\n"
+    "- 문서에 없는 내용, 숫자·대상·조건이 문서와 다른 내용은 false입니다 "
+    "(예: 문서는 영국 국민 기준인데 답변이 한국 국민 규정이라고 말함).\n"
+    "- '영국 국민 기준이며 한국 국민은 다를 수 있다', '대사관에 확인하라' 같은 "
+    "안내·권유 문구는 주장으로 세지 마세요."
+)
+
+
+async def judge_answers(results):
+    """답변의 주장이 검색된 문서에 근거하는지 LLM이 채점합니다. 답변 모델보다 큰 모델을 씁니다."""
+    from langchain_openai import ChatOpenAI
+    from pydantic import BaseModel
+
+    class Claim(BaseModel):
+        claim: str
+        supported: bool
+
+    class Judgement(BaseModel):
+        claims: list[Claim]
+
+    judge = ChatOpenAI(model="gpt-4o", temperature=0).with_structured_output(
+        Judgement, method="json_schema"
+    )
+
+    def messages(result):
+        context = "\n\n".join(source["content"] for source in result["sources"])
+        return [
+            ("system", JUDGE_SYSTEM),
+            ("human", f"참고 문서:\n{context}\n\n답변:\n{result['answer']}"),
+        ]
+
+    return await gather_limited(judge.ainvoke(messages(result)) for result in results)
+
+
+def cites_gold(result, country_slug, keywords):
+    """인용한 출처 중에 정답 청크(정답 나라 + 정답 키워드)가 있는지 봅니다."""
+    cited = [s for s in result["sources"] if s["number"] in result["citations"]]
+    return any(
+        source["url"].split("/")[4] == country_slug
+        and any(keyword.lower() in source["content"].lower() for keyword in keywords)
+        for source in cited
+    )
+
+
+async def evaluate_answers():
+    from services.travel.generation import ask
+
+    results = await gather_limited(ask(question, []) for question, _ in GOLD_CASES)
+    judgements = await judge_answers(results)
+
+    cite_ok = 0
+    faith_sum = 0.0
+    claim_total = 0
+    claim_bad = 0
+    for (question, expected), result, judgement in zip(GOLD_CASES, results, judgements):
+        cited = all(cites_gold(result, slug, kws) for slug, kws in expected.items())
+        cite_ok += cited
+
+        claims = judgement.claims
+        bad = [c.claim for c in claims if not c.supported]
+        faith = 1 - len(bad) / len(claims) if claims else 1.0
+        faith_sum += faith
+        claim_total += len(claims)
+        claim_bad += len(bad)
+
+        print(f"인용={'O' if cited else 'X'} | 근거={faith:.2f} ({len(claims) - len(bad)}/{len(claims)}) | {question}")
+        if not cited or bad:
+            print(f"  답변: {result['answer']}")
+            print(f"  인용 {result['citations']} / 검색된 소제목 {[s['section'] for s in result['sources']]}")
+        for claim in bad:
+            print(f"  근거 없음: {claim}")
+
+    n = len(GOLD_CASES)
+    print(
+        f"\n근거 일치도={faith_sum / n:.3f} (근거 없는 주장 {claim_bad}/{claim_total}) "
+        f"| 인용 정확도={cite_ok / n:.3f}"
+    )
+
+
 def check_keywords():
     """정답 키워드가 실제 문서 청크에 있는지 확인합니다. 문서를 새로 받은 뒤 돌려 보세요."""
     from services.travel.parse import load_all_documents
@@ -128,6 +210,8 @@ def check_keywords():
 if __name__ == "__main__":
     if "--check" in sys.argv:
         check_keywords()
+    elif "--answer" in sys.argv:
+        asyncio.run(evaluate_answers())
     elif "--abstain" in sys.argv:
         asyncio.run(evaluate_abstain())
     else:
