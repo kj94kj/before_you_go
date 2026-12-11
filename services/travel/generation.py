@@ -14,6 +14,14 @@ LICENSE_NOTICE = (
     "Contains public sector information licensed under the Open Government Licence v3.0."
 )
 
+NO_ANSWER = "제공된 여행 권고 문서에서 답변을 확인할 수 없습니다."
+UNKNOWN_COUNTRY = "여행 권고 문서에서 찾을 수 없는 나라입니다: {names}"
+NATIONALITY_DEPENDENT = (
+    "비자·입국 허가·대사관 정보는 국적마다 다릅니다. "
+    "이 서비스의 문서는 영국 국민 기준이라 한국 국민에게 맞는 답을 드릴 수 없습니다. "
+    "외교부 해외안전여행(https://www.0404.go.kr)에서 확인해 주세요."
+)
+
 llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 
 answer_prompt = ChatPromptTemplate.from_messages([
@@ -77,31 +85,42 @@ async def prepare(question, history, country, mode, top_k):
     else:
         country_slugs = resolve_country_slugs(plan.countries)
 
-    documents = await asyncio.to_thread(
+    # LLM은 나라를 짚었는데 GOV.UK 목록에서 못 찾은 경우를 드러냅니다.
+    unmatched = [] if country else [
+        name for name in plan.countries
+        if not resolve_country_slugs([name])
+    ]
+
+    # LLM에게 묻기 전에 보류할 질문을 먼저 걸러냅니다.
+    refusal = None
+    if plan.nationality_dependent:
+        refusal = NATIONALITY_DEPENDENT
+    elif unmatched and not country_slugs:
+        # 나라 필터 없이 전체를 검색하면 이름이 비슷한 다른 나라 문서로 답하게 됩니다.
+        refusal = UNKNOWN_COUNTRY.format(names=", ".join(unmatched))
+
+    documents = [] if refusal else await asyncio.to_thread(
         retrieve, plan.english_query, country_slugs, mode, top_k
     )
 
     search_info = {
         "countries": country_slugs,
         "english_query": plan.english_query,
-        # LLM은 나라를 짚었는데 GOV.UK 목록에서 못 찾은 경우를 드러냅니다.
-        "unmatched_countries": [] if country else [
-            name for name in plan.countries
-            if not resolve_country_slugs([name])
-        ],
+        "unmatched_countries": unmatched,
+        "nationality_dependent": plan.nationality_dependent,
     }
-    return documents, history_text, search_info
+    return documents, history_text, search_info, refusal or NO_ANSWER
 
 
 @traceable(name="travel_chat", run_type="chain")
 async def ask(question, history, country=None, mode="hybrid", top_k=5):
-    documents, history_text, search_info = await prepare(
+    documents, history_text, search_info, no_answer = await prepare(
         question, history, country, mode, top_k
     )
 
     if not documents:
         return {
-            "answer": "제공된 여행 권고 문서에서 답변을 확인할 수 없습니다.",
+            "answer": no_answer,
             "answerable": False,
             "citations": [],
             "sources": [],
@@ -128,7 +147,7 @@ async def ask(question, history, country=None, mode="hybrid", top_k=5):
 
 
 async def stream(question, history, country=None, mode="hybrid", top_k=5):
-    documents, history_text, search_info = await prepare(
+    documents, history_text, search_info, no_answer = await prepare(
         question, history, country, mode, top_k
     )
 
@@ -138,7 +157,7 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
     if not documents:
         yield {
             "event": "delta",
-            "data": {"content": "제공된 여행 권고 문서에서 답변을 확인할 수 없습니다."},
+            "data": {"content": no_answer},
         }
         return
 

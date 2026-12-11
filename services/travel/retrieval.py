@@ -28,6 +28,15 @@ class SearchPlan(BaseModel):
     english_query: str = Field(
         description="영어 여행 권고 문서를 검색할 영어 키워드 문장"
     )
+    nationality_dependent: bool = Field(
+        description=(
+            "질문이 다음 넷 중 하나를 직접 물을 때만 true: 비자가 필요한지, "
+            "무비자로 며칠 머물 수 있는지, ESTA·eTA 같은 전자여행허가가 필요한지, "
+            "자기 나라 대사관·영사관 연락처. 그 밖에는 false "
+            "(운전면허, 입국 신고서·서류, 세관, 현금 한도, 출국세, 현지 법, 안전, 건강, "
+            "현지 긴급 전화번호 등)"
+        )
+    )
 
 
 plan_prompt = ChatPromptTemplate.from_messages([
@@ -73,6 +82,15 @@ async def make_plan(question: str, history_text: str = "없음") -> SearchPlan:
     return await plan_chain.ainvoke({"history": history_text, "question": question})
 
 
+def tokenize(text: str) -> list[str]:
+    """BM25용 토큰화. 소문자로 바꾸고 구두점을 떼고 복수형 s를 지웁니다.
+
+    기본값(공백 분리)은 'vapes'와 'vape,'를 다른 단어로 봐서 검색이 빗나갑니다.
+    """
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words]
+
+
 @lru_cache(maxsize=256)
 def get_bm25(country_slug: str | None) -> BM25Retriever | None:
     documents = [
@@ -81,7 +99,7 @@ def get_bm25(country_slug: str | None) -> BM25Retriever | None:
     ]
     if not documents:
         return None
-    retriever = BM25Retriever.from_documents(documents)
+    retriever = BM25Retriever.from_documents(documents, preprocess_func=tokenize)
     retriever.k = 20
     return retriever
 
