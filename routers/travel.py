@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
@@ -8,6 +10,8 @@ from services.travel import generation
 from services.travel.parse import load_countries
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/travel", tags=["Travel advice RAG"])
 
@@ -43,20 +47,45 @@ async def chat(request: TravelRequest):
     )
 
 
+# 첫 이벤트가 나오기까지, 그리고 이벤트 사이에 기다리는 최대 시간(초)입니다.
+STREAM_TIMEOUT = 45
+TIMEOUT_MESSAGE = "응답이 너무 오래 걸려 중단했습니다. 잠시 뒤 다시 시도해 주세요."
+ERROR_MESSAGE = "답변을 만드는 중 문제가 생겼습니다. 잠시 뒤 다시 시도해 주세요."
+
+
+def sse(event: str, data) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
 @router.post("/chat/stream")
 async def chat_stream(request: TravelRequest):
+    """이벤트 종류: search, sources, delta, abstain, clarify, done, error.
+
+    정상 흐름은 항상 done으로 끝나고, 실패하면 error로 끝납니다.
+    """
     async def event_generator():
-        async for item in generation.stream(
+        items = generation.stream(
             request.question,
             request.history,
             request.country,
             request.mode,
             request.top_k,
-        ):
-            data = json.dumps(item["data"], ensure_ascii=False)
-            yield f"event: {item['event']}\ndata: {data}\n\n"
-
-        yield "event: done\ndata: {}\n\n"
+        )
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(anext(items), STREAM_TIMEOUT)
+                except StopAsyncIteration:
+                    break
+                yield sse(item["event"], item["data"])
+        except asyncio.TimeoutError:
+            yield sse("error", {"message": TIMEOUT_MESSAGE, "kind": "timeout"})
+        except Exception:
+            # 내부 오류 내용(키, 주소 등)은 화면으로 보내지 않고 서버 로그에만 남깁니다.
+            logger.exception("travel chat stream failed")
+            yield sse("error", {"message": ERROR_MESSAGE, "kind": "server"})
+        finally:
+            await items.aclose()
 
     return StreamingResponse(
         event_generator(),

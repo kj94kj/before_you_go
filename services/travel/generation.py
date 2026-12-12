@@ -18,6 +18,10 @@ LICENSE_NOTICE = (
 )
 
 NO_ANSWER = "제공된 여행 권고 문서에서 답변을 확인할 수 없습니다."
+NOT_FOUND = (
+    "영국 FCDO 여행 권고({names})에서 이 내용을 찾지 못했습니다. "
+    "찾지 못했다고 해서 규정이 없거나 허용된다는 뜻은 아닙니다."
+)
 UNKNOWN_COUNTRY = "여행 권고 문서에서 찾을 수 없는 나라입니다: {names}"
 COUNTRY_UNVERIFIED = (
     "어느 나라 이야기인지 확인하지 못했습니다. "
@@ -69,7 +73,26 @@ answer_prompt = ChatPromptTemplate.from_messages([
 ])
 
 structured_chain = answer_prompt | llm.with_structured_output(RagAnswer, method="json_schema")
-text_chain = answer_prompt | llm | StrOutputParser()
+
+# 스트리밍은 구조화 출력(answerable, citations)을 쓸 수 없어서 글 안에 표시를 남기게 합니다.
+# 근거가 없으면 NO_ANSWER_MARK 한 단어만 쓰게 하고, 인용은 문장 끝 [1] 표시로 받습니다.
+NO_ANSWER_MARK = "NO_ANSWER"
+stream_prompt = ChatPromptTemplate.from_messages([
+    answer_prompt.messages[0],
+    (
+        "system",
+        "출력 형식: JSON이 아니라 일반 글로 답하세요.\n"
+        "- 먼저 참고 문서에 이 질문에 답할 근거가 있는지 판단하세요.\n"
+        f"- 근거가 없으면 설명이나 추측을 쓰지 말고 {NO_ANSWER_MARK} 한 단어만 출력하고 끝내세요.\n"
+        f"- 근거가 있으면 문서에 있는 내용만 답하고, {NO_ANSWER_MARK} 는 쓰지 마세요.\n"
+        "- 각 문장이나 항목 끝에 근거가 된 참고 문서 번호를 [1], [2]처럼 붙이세요."
+    ),
+    answer_prompt.messages[1],
+])
+text_chain = stream_prompt | llm | StrOutputParser()
+
+REFUSAL_WORDS = re.compile(r"확인할 수 없|찾을 수 없|포함되어 있지 않|나와 있지 않|언급(이|은|도)? ?없")
+CITATION = re.compile(r"\[(?:문서\s*)?(\d+)\]")
 
 
 def format_history(history: list[RagTurn]) -> str:
@@ -133,14 +156,19 @@ async def prepare(question, history, country, mode, top_k):
 
     refusal = None
     direct = None
+    # 화면이 구분해서 보여 줄 수 있게 보류(abstain)와 되묻기(clarify)를 나눕니다.
+    outcome = "answer"
     if unmatched and not country_slugs:
         # 나라 필터 없이 전체를 검색하면 이름이 비슷한 다른 나라 문서로 답하게 됩니다.
         refusal = UNKNOWN_COUNTRY.format(names=", ".join(unmatched))
+        outcome = "abstain"
     elif unverified and not country_slugs:
         refusal = COUNTRY_UNVERIFIED
+        outcome = "clarify"
     elif not country_slugs:
         # 나라를 모르면 전체에서 검색하지 않고 되묻습니다.
         refusal = COUNTRY_NEEDED if topics else COUNTRY_ASK
+        outcome = "clarify"
     elif topics:
         direct = mofa.answer(topics, country_slugs, question)
 
@@ -157,6 +185,7 @@ async def prepare(question, history, country, mode, top_k):
         "nationality_dependent": bool(topics),
         "source": "mofa" if direct else "fcdo",
         "mofa_topics": topics,
+        "outcome": outcome,
     }
     return documents, history_text, search_info, refusal or NO_ANSWER, direct
 
@@ -198,34 +227,111 @@ async def ask(question, history, country=None, mode="hybrid", top_k=5):
     }
 
 
+def cited_numbers(text: str, count: int) -> list[int]:
+    numbers = []
+    for match in CITATION.finditer(text):
+        number = int(match.group(1))
+        if 1 <= number <= count and number not in numbers:
+            numbers.append(number)
+    return numbers
+
+
+def not_found_message(documents) -> str:
+    """나라는 찾았고 그 나라 문서도 검색했지만 답이 없을 때의 안내.
+
+    문서에 정말 없는지, 검색이 놓쳤는지는 알 수 없으므로 "규정이 없다"고 말하지 않습니다.
+    """
+    countries = []
+    for doc in documents:
+        name = doc.metadata["country"].removesuffix(" travel advice")
+        if name not in countries:
+            countries.append(name)
+    return NOT_FOUND.format(names=", ".join(countries))
+
+
+def held_back(text: str) -> int:
+    """text의 끝이 '[NO_ANSWER' 의 앞부분과 겹치는 길이. 겹치지 않으면 0."""
+    mark = "[" + NO_ANSWER_MARK
+    for size in range(min(len(mark), len(text)), 0, -1):
+        tail = text[-size:]
+        if mark.startswith(tail) or NO_ANSWER_MARK.startswith(tail):
+            return size
+    return 0
+
+
 async def stream(question, history, country=None, mode="hybrid", top_k=5):
+    """SSE로 보낼 이벤트를 순서대로 냅니다.
+
+    search → sources → (delta… | abstain | clarify) → done
+    - clarify: 나라를 몰라서 되묻는 경우
+    - abstain: 근거가 없어 답을 보류하는 경우
+    - done: 출처 종류(fcdo/mofa), 실제로 인용한 문서 번호, 라이선스 문구
+    """
     documents, history_text, search_info, no_answer, direct = await prepare(
         question, history, country, mode, top_k
     )
 
     yield {"event": "search", "data": search_info}
 
+    def done(outcome, citations=(), license_text=LICENSE_NOTICE):
+        return {
+            "event": "done",
+            "data": {
+                "outcome": outcome,
+                "source": search_info["source"],
+                "citations": list(citations),
+                "license": license_text,
+            },
+        }
+
     if direct:
+        if not direct["answerable"]:
+            yield {"event": "sources", "data": []}
+            yield {"event": "abstain", "data": {"message": direct["answer"]}}
+            yield done("abstain", license_text=mofa.LICENSE_NOTICE)
+            return
         # 외교부 답변은 LLM을 거치지 않으므로 한 번에 보냅니다.
         yield {"event": "sources", "data": direct["sources"]}
         yield {"event": "delta", "data": {"content": direct["answer"]}}
-        yield {"event": "license", "data": {"text": mofa.LICENSE_NOTICE}}
+        yield done("answer", direct["citations"], mofa.LICENSE_NOTICE)
         return
 
     yield {"event": "sources", "data": make_sources(documents)}
 
     if not documents:
-        yield {
-            "event": "delta",
-            "data": {"content": no_answer},
-        }
+        outcome = "clarify" if search_info["outcome"] == "clarify" else "abstain"
+        yield {"event": outcome, "data": {"message": no_answer}}
+        yield done(outcome)
         return
 
+    # 모델이 답 대신(또는 답 끝에) NO_ANSWER_MARK를 쓰면 보류로 바꿉니다.
+    # 표시 단어가 화면에 비치지 않게, 그 단어의 앞부분일 수 있는 끝자락은 붙잡아 둡니다.
+    answer = ""
+    sent = 0
     async for chunk in text_chain.astream({
         "history": history_text,
         "context": format_documents(documents),
         "question": question,
     }):
-        yield {"event": "delta", "data": {"content": chunk}}
+        answer += chunk
+        if NO_ANSWER_MARK in answer:
+            break
+        safe = len(answer) - held_back(answer)
+        if safe > sent and answer[:safe].strip():
+            yield {"event": "delta", "data": {"content": answer[sent:safe]}}
+            sent = safe
 
-    yield {"event": "license", "data": {"text": LICENSE_NOTICE}}
+    citations = cited_numbers(answer, len(documents))
+    # 모델이 표시 단어 대신 "확인할 수 없습니다"라고 풀어 쓸 때가 있습니다.
+    # 인용이 하나도 없으면서 그렇게 말하면 답이 아니라 보류입니다.
+    refused = not citations and REFUSAL_WORDS.search(answer)
+
+    if NO_ANSWER_MARK in answer or not answer.strip() or refused:
+        # 이미 일부를 보냈더라도 화면은 abstain 안내로 바꿔 보여 줍니다.
+        yield {"event": "abstain", "data": {"message": not_found_message(documents)}}
+        yield done("abstain")
+        return
+
+    if sent < len(answer):
+        yield {"event": "delta", "data": {"content": answer[sent:]}}
+    yield done("answer", citations)

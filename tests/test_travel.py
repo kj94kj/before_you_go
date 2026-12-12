@@ -165,3 +165,120 @@ def test_named_in_checks_question_text():
     assert not named_in("엘도라도 왕국 입국할 때 비자 필요해?", "el-salvador")
     assert not named_in("제노비아 공국에 술 가져가도 돼?", "libya")
     assert not named_in("그럼 전자담배는?", "japan")
+
+
+# --- /travel/chat/stream: 이벤트 종류 ---
+
+def stream_events(prepared, chunks=()):
+    """prepare 결과와 LLM 조각을 가짜로 넣고 SSE 응답을 (이벤트, 데이터) 목록으로 읽습니다."""
+    import json
+
+    class FakeChain:
+        async def astream(self, _):
+            for chunk in chunks:
+                yield chunk
+
+    with patch.object(generation, "prepare", new=AsyncMock(return_value=prepared)), \
+            patch.object(generation, "text_chain", FakeChain()):
+        response = client.post("/travel/chat/stream", json={"question": "질문"})
+
+    assert response.status_code == 200
+    events = []
+    for block in response.text.strip().split("\n\n"):
+        event, data = block.split("\n", 1)
+        events.append((event.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    return events
+
+
+def search_info(outcome="answer", source="fcdo"):
+    return {"source": source, "outcome": outcome}
+
+
+DOCUMENT = Document(
+    page_content="Chewing gum is banned.",
+    metadata={"country": "Singapore", "section": "Laws", "source": "https://www.gov.uk/x"},
+)
+
+
+def test_stream_answer_sends_deltas_and_cited_numbers():
+    events = stream_events(
+        ([DOCUMENT], "없음", search_info(), generation.NO_ANSWER, None),
+        ["껌은 ", "금지입니다 [1]", " [7]"],
+    )
+
+    assert [name for name, _ in events] == ["search", "sources", "delta", "delta", "delta", "done"]
+    assert "".join(data["content"] for name, data in events if name == "delta") == "껌은 금지입니다 [1] [7]"
+    # 없는 문서 번호([7])는 인용으로 치지 않습니다.
+    assert events[-1][1] == {
+        "outcome": "answer", "source": "fcdo", "citations": [1], "license": generation.LICENSE_NOTICE,
+    }
+
+
+def test_stream_abstains_when_model_marks_no_answer():
+    events = stream_events(
+        ([DOCUMENT], "없음", search_info(), generation.NO_ANSWER, None),
+        ["NO_", "ANSWER"],
+    )
+
+    # 표시 단어는 화면으로 나가지 않고 보류 안내로 바뀝니다.
+    assert [name for name, _ in events] == ["search", "sources", "abstain", "done"]
+    # 나라는 찾았지만 내용이 없을 때는 "찾지 못했다"고만 말합니다(허용된다는 뜻이 아님).
+    assert events[2][1]["message"] == generation.NOT_FOUND.format(names="Singapore")
+
+
+def test_stream_clarify_when_country_missing():
+    events = stream_events(
+        ([], "없음", search_info("clarify"), generation.COUNTRY_ASK, None)
+    )
+
+    assert [name for name, _ in events] == ["search", "sources", "clarify", "done"]
+    assert events[2][1]["message"] == generation.COUNTRY_ASK
+    assert events[-1][1]["outcome"] == "clarify"
+
+
+def test_stream_mofa_answer_in_one_delta():
+    direct = {
+        "answer": "일본: 무비자 90일", "answerable": True, "citations": [1],
+        "sources": [{"number": 1, "country": "일본", "section": "입국허가요건", "url": "u"}],
+    }
+    events = stream_events(([], "없음", search_info(source="mofa"), generation.NO_ANSWER, direct))
+
+    assert [name for name, _ in events] == ["search", "sources", "delta", "done"]
+    assert events[-1][1]["source"] == "mofa"
+    assert events[-1][1]["license"] == mofa.LICENSE_NOTICE
+
+
+def test_stream_error_event_hides_details():
+    with patch.object(generation, "prepare", new=AsyncMock(side_effect=RuntimeError("secret-key"))):
+        response = client.post("/travel/chat/stream", json={"question": "질문"})
+
+    assert "event: error" in response.text
+    assert "secret-key" not in response.text
+
+
+def test_stream_abstains_when_mark_comes_after_text():
+    events = stream_events(
+        ([DOCUMENT], "없음", search_info(), generation.NO_ANSWER, None),
+        ["문서에 없습니다. ", "[NO_", "ANSWER]"],
+    )
+
+    names = [name for name, _ in events]
+    assert names[-2:] == ["abstain", "done"]
+    # 표시 단어는 한 글자도 화면으로 나가지 않습니다.
+    sent = "".join(data["content"] for name, data in events if name == "delta")
+    assert "NO_" not in sent and "[" not in sent
+
+
+def test_stream_abstains_on_uncited_refusal_sentence():
+    events = stream_events(
+        ([DOCUMENT], "없음", search_info(), generation.NO_ANSWER, None),
+        ["제공된 문서에서 미국에서 조심해야 할 ", "사항을 확인할 수 없습니다."],
+    )
+    assert [name for name, _ in events][-2:] == ["abstain", "done"]
+
+    # 인용이 붙은 답 안의 "확인할 수 없습니다"는 답의 일부이므로 그대로 둡니다.
+    events = stream_events(
+        ([DOCUMENT], "없음", search_info(), generation.NO_ANSWER, None),
+        ["껌은 금지입니다 [1]. 벌금 액수는 확인할 수 없습니다."],
+    )
+    assert events[-1][1]["outcome"] == "answer"

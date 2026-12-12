@@ -22,3 +22,7 @@ __pycache__/
 
 # 데이터
 data/
+
+# 프런트엔드
+node_modules/
+frontend/dist/

@@ -1,0 +1,230 @@
+<script setup>
+import { nextTick, reactive, ref, watch } from 'vue'
+import { ChatError, streamChat } from './api.js'
+import ChatMessage from './components/ChatMessage.vue'
+
+const EXAMPLES = [
+  '일본에 감기약 가져가도 돼?',
+  '싱가포르에서 껌 씹으면 벌금이야?',
+  '태국에서 전자담배 피워도 돼?',
+  '두바이에서 술 마셔도 돼?',
+  '일본에 무비자로 며칠 있을 수 있어?',
+]
+
+// 서버는 최근 6턴만 쓰므로 그만큼만 보냅니다.
+const HISTORY_TURNS = 6
+const STORAGE_KEY = 'before-you-go:messages'
+
+// 대화는 서버에 저장하지 않고 이 탭 안에만 둡니다(탭을 닫으면 사라집니다).
+const messages = ref(loadMessages())
+const draft = ref('')
+const busy = ref(false)
+const listEl = ref(null)
+const inputEl = ref(null)
+let abortController = null
+let nextId = messages.value.reduce((max, m) => Math.max(max, m.id), 0) + 1
+
+function loadMessages() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '[]')
+    // 새로고침으로 끊긴 답변은 남기지 않습니다.
+    return saved.filter((m) => m.role === 'user' || m.status === 'done')
+  } catch {
+    return []
+  }
+}
+
+watch(
+  messages,
+  (value) => {
+    try {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value))
+    } catch {
+      // 저장 공간이 없어도 대화는 계속합니다.
+    }
+  },
+  { deep: true },
+)
+
+function buildHistory() {
+  const turns = []
+  const list = messages.value
+  for (let i = 0; i < list.length - 1; i++) {
+    const question = list[i]
+    const answer = list[i + 1]
+    if (question.role !== 'user' || answer.role !== 'assistant') continue
+    // 오류로 끝났거나 내용이 없는 턴은 다음 질문의 맥락으로 쓰지 않습니다.
+    if (answer.kind === 'error' || !answer.text) continue
+    turns.push({ question: question.text, answer: answer.text })
+  }
+  return turns.slice(-HISTORY_TURNS)
+}
+
+async function scrollToBottom() {
+  await nextTick()
+  const el = listEl.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+async function send(text) {
+  const question = (text ?? draft.value).trim()
+  if (!question || busy.value) return
+
+  const history = buildHistory()
+  draft.value = ''
+  busy.value = true
+
+  messages.value.push({ id: nextId++, role: 'user', text: question })
+  const answer = reactive({
+    id: nextId++,
+    role: 'assistant',
+    text: '',
+    status: 'loading', // loading → streaming → done
+    kind: 'answer', // answer | abstain | clarify | error
+    source: null, // fcdo | mofa
+    sources: [],
+    citations: [],
+    license: '',
+    firstTokenMs: null,
+    totalMs: null,
+    stopped: false,
+  })
+  messages.value.push(answer)
+  scrollToBottom()
+
+  const startedAt = performance.now()
+  const markFirst = () => {
+    if (answer.firstTokenMs === null) answer.firstTokenMs = Math.round(performance.now() - startedAt)
+  }
+  abortController = new AbortController()
+
+  try {
+    await streamChat(
+      { question, history },
+      (event, data) => {
+        if (event === 'search') {
+          answer.source = data.source
+        } else if (event === 'sources') {
+          answer.sources = data
+        } else if (event === 'delta') {
+          markFirst()
+          answer.status = 'streaming'
+          answer.text += data.content
+        } else if (event === 'abstain' || event === 'clarify') {
+          markFirst()
+          answer.kind = event
+          answer.text = data.message
+        } else if (event === 'done') {
+          answer.citations = data.citations || []
+          answer.license = data.license || ''
+          answer.source = data.source || answer.source
+        }
+        scrollToBottom()
+      },
+      abortController.signal,
+    )
+  } catch (error) {
+    if (abortController.signal.aborted) {
+      answer.stopped = true
+      // 한 글자도 받기 전에 멈췄으면 빈 말풍선 대신 안내를 남깁니다.
+      if (!answer.text) {
+        answer.kind = 'error'
+        answer.text = '답변을 중지했습니다.'
+      }
+    } else {
+      answer.kind = 'error'
+      answer.text =
+        error instanceof ChatError ? error.message : '알 수 없는 문제가 생겼습니다. 다시 시도해 주세요.'
+    }
+  } finally {
+    answer.totalMs = Math.round(performance.now() - startedAt)
+    answer.status = 'done'
+    busy.value = false
+    abortController = null
+    scrollToBottom()
+    nextTick(() => inputEl.value?.focus())
+  }
+}
+
+function stop() {
+  abortController?.abort()
+}
+
+function retry(message) {
+  const index = messages.value.findIndex((m) => m.id === message.id)
+  const question = messages.value[index - 1]
+  if (!question || busy.value) return
+  // 실패한 질문과 오류 안내를 지우고 같은 질문을 다시 보냅니다.
+  messages.value.splice(index - 1, 2)
+  send(question.text)
+}
+
+function reset() {
+  stop()
+  messages.value = []
+  draft.value = ''
+  inputEl.value?.focus()
+}
+
+function onKeydown(event) {
+  // 한글 조합 중의 Enter는 글자 확정이므로 보내지 않습니다.
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault()
+    send()
+  }
+}
+</script>
+
+<template>
+  <div class="app">
+    <header class="topbar">
+      <div>
+        <h1>Before You Go</h1>
+        <p>떠나기 전에 확인하는 현지 법과 주의사항</p>
+      </div>
+      <button v-if="messages.length" class="ghost" type="button" @click="reset">새 대화</button>
+    </header>
+
+    <main ref="listEl" class="messages">
+      <section v-if="!messages.length" class="welcome">
+        <h2>어느 나라로 떠나시나요?</h2>
+        <p>
+          나라 이름과 함께 궁금한 점을 물어보세요. 영국 외교부(FCDO) 여행 권고를 근거로 답하고,
+          비자·대사관·여행경보는 대한민국 외교부 자료로 답합니다.
+        </p>
+        <div class="examples">
+          <button v-for="example in EXAMPLES" :key="example" type="button" @click="send(example)">
+            {{ example }}
+          </button>
+        </div>
+      </section>
+
+      <ChatMessage
+        v-for="message in messages"
+        :key="message.id"
+        :message="message"
+        :can-retry="!busy"
+        @retry="retry(message)"
+      />
+    </main>
+
+    <footer class="composer">
+      <form @submit.prevent="send()">
+        <textarea
+          ref="inputEl"
+          v-model="draft"
+          rows="1"
+          placeholder="예: 일본에 감기약 가져가도 돼?"
+          aria-label="질문 입력"
+          autofocus
+          @keydown="onKeydown"
+        ></textarea>
+        <button v-if="busy" class="stop" type="button" @click="stop">중지</button>
+        <button v-else class="send" type="submit" :disabled="!draft.trim()">보내기</button>
+      </form>
+      <p class="disclaimer">
+        참고용 안내이며 법률 자문이 아닙니다. 출발 전 각국 정부의 공식 안내를 다시 확인하세요.
+      </p>
+    </footer>
+  </div>
+</template>
