@@ -21,7 +21,7 @@ import json
 import sys
 from pathlib import Path
 
-from travel_eval_cases import ABSTAIN_CASES, GOLD_CASES, MOFA_CASES
+from travel_eval_cases import ABSTAIN_CASES, FOLLOWUP_CASES, GOLD_CASES, MOFA_CASES
 
 
 def is_relevant(doc, country_slug, keywords):
@@ -109,12 +109,12 @@ def save_cache():
 
 def select_cases(words):
     """--only 로 고른 문항만 남깁니다. 질문, 나라, 정답 키워드, 유형 어디에든 그 말이 있으면 고릅니다."""
-    for cases in (GOLD_CASES, ABSTAIN_CASES, MOFA_CASES):
+    for cases in (GOLD_CASES, ABSTAIN_CASES, MOFA_CASES, FOLLOWUP_CASES):
         cases[:] = [
             case for case in cases
             if any(word.lower() in str(case).lower() for word in words)
         ]
-    print(f"--only {words}: 답변 {len(GOLD_CASES)}문항, 보류 {len(ABSTAIN_CASES)}문항, 외교부 {len(MOFA_CASES)}문항\n")
+    print(f"--only {words}: 답변 {len(GOLD_CASES)}문항, 보류 {len(ABSTAIN_CASES)}문항, 외교부 {len(MOFA_CASES)}문항, 이어지는 질문 {len(FOLLOWUP_CASES)}문항\n")
 
 
 CONCURRENCY = 8  # OpenAI 속도 제한에 걸리지 않게 동시 호출 수를 제한합니다.
@@ -166,6 +166,7 @@ def evaluate(plans, mode, k=5):
 
 
 async def evaluate_abstain():
+    from schemas.rag import RagTurn
     from services.travel.generation import ask
 
     abstain_results = await gather_limited(
@@ -174,6 +175,10 @@ async def evaluate_abstain():
     gold_results = await gather_limited(ask(question, []) for question, _ in GOLD_CASES)
     # 나라를 지정하지 않고 질문 이해 단계부터 태워서 외교부 조회로 가는지까지 봅니다.
     mofa_results = await gather_limited(ask(question, []) for question, _, _ in MOFA_CASES)
+    followup_results = await gather_limited(
+        ask(question, [RagTurn(question=q, answer=a) for q, a in history])
+        for history, question, _, _ in FOLLOWUP_CASES
+    )
 
     abstained = 0
     for (question, country_slug, kind), result in zip(ABSTAIN_CASES, abstain_results):
@@ -204,7 +209,22 @@ async def evaluate_abstain():
         correct += ok
         first_line = result["answer"].splitlines()[0][:80]
         print(f"{'정답' if ok else '오답'} | answerable={result['answerable']} | {question}\n  → {first_line}")
-    print(f"\n외교부 조회 정답률={correct / (len(MOFA_CASES) or 1):.3f} ({correct}/{len(MOFA_CASES)})")
+    print(f"\n외교부 조회 정답률={correct / (len(MOFA_CASES) or 1):.3f} ({correct}/{len(MOFA_CASES)})\n")
+
+    # 이어지는 질문: 이전 대화의 나라를 이어받는지, 나라를 알 수 없으면 답하지 않는지 봅니다.
+    correct = 0
+    for (history, question, expected, kind), result in zip(FOLLOWUP_CASES, followup_results):
+        if expected is None:
+            ok = not result["answerable"]
+        else:
+            ok = result["answerable"] and result["search"]["countries"] == expected
+        correct += ok
+        first_line = result["answer"].splitlines()[0][:70]
+        print(
+            f"{'정답' if ok else '오답'} | [{kind}] {question} | 나라={result['search']['countries']}\n"
+            f"  → {first_line}"
+        )
+    print(f"\n이어지는 질문 정답률={correct / (len(FOLLOWUP_CASES) or 1):.3f} ({correct}/{len(FOLLOWUP_CASES)})")
 
 
 JUDGE_SYSTEM = (

@@ -8,6 +8,7 @@ from langsmith import traceable
 
 from schemas.rag import RagAnswer, RagTurn
 from services.travel import mofa
+from services.travel.country_names import named_in
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
 
 
@@ -18,6 +19,11 @@ LICENSE_NOTICE = (
 
 NO_ANSWER = "제공된 여행 권고 문서에서 답변을 확인할 수 없습니다."
 UNKNOWN_COUNTRY = "여행 권고 문서에서 찾을 수 없는 나라입니다: {names}"
+COUNTRY_UNVERIFIED = (
+    "어느 나라 이야기인지 확인하지 못했습니다. "
+    "실제 나라 이름을 함께 적어 주세요 (예: '태국 치앙마이에서 전자담배 피워도 돼?')."
+)
+COUNTRY_ASK = "어느 나라 이야기인지 알려 주세요 (예: '일본에서 전자담배 피워도 돼?')."
 COUNTRY_NEEDED = (
     "비자·대사관·여행경보 정보는 나라마다 다릅니다. 어느 나라인지 함께 물어봐 주세요. "
     "외교부 해외안전여행(https://www.0404.go.kr)에서도 확인할 수 있습니다."
@@ -101,16 +107,26 @@ async def prepare(question, history, country, mode, top_k):
     history_text = format_history(history)
     plan = await make_plan(question, history_text)
 
+    unmatched = []
+    unverified = []
+    inherited = False
     if country:
         country_slugs = [country]
     else:
-        country_slugs = resolve_country_slugs(plan.countries)
+        llm_slugs = resolve_country_slugs(plan.countries)
+        # LLM은 나라를 짚었는데 GOV.UK 목록에서 못 찾은 경우를 드러냅니다.
+        unmatched = [name for name in plan.countries if not resolve_country_slugs([name])]
 
-    # LLM은 나라를 짚었는데 GOV.UK 목록에서 못 찾은 경우를 드러냅니다.
-    unmatched = [] if country else [
-        name for name in plan.countries
-        if not resolve_country_slugs([name])
-    ]
+        # LLM이 고른 나라는 그대로 믿지 않습니다. 그 이름이 지금 질문이나 이전 질문에
+        # 실제로 적혀 있을 때만 씁니다 ("엘도라도" → 엘살바도르 같은 바꿔치기 방지).
+        # "그럼 전자담배는?"처럼 나라가 생략된 질문은 이전 질문에 적힌 나라를 이어받게 됩니다.
+        asked = [question] + [turn.question for turn in history[-6:]]
+        country_slugs = [
+            slug for slug in llm_slugs
+            if any(named_in(text, slug) for text in asked)
+        ]
+        unverified = [slug for slug in llm_slugs if slug not in country_slugs]
+        inherited = any(not named_in(question, slug) for slug in country_slugs)
 
     # LLM에게 묻기 전에, 외교부 데이터로 답할 질문과 보류할 질문을 먼저 가려냅니다.
     topics = mofa_topics(question, plan.nationality_dependent)
@@ -120,8 +136,11 @@ async def prepare(question, history, country, mode, top_k):
     if unmatched and not country_slugs:
         # 나라 필터 없이 전체를 검색하면 이름이 비슷한 다른 나라 문서로 답하게 됩니다.
         refusal = UNKNOWN_COUNTRY.format(names=", ".join(unmatched))
-    elif topics and not country_slugs:
-        refusal = COUNTRY_NEEDED
+    elif unverified and not country_slugs:
+        refusal = COUNTRY_UNVERIFIED
+    elif not country_slugs:
+        # 나라를 모르면 전체에서 검색하지 않고 되묻습니다.
+        refusal = COUNTRY_NEEDED if topics else COUNTRY_ASK
     elif topics:
         direct = mofa.answer(topics, country_slugs, question)
 
@@ -133,6 +152,8 @@ async def prepare(question, history, country, mode, top_k):
         "countries": country_slugs,
         "english_query": plan.english_query,
         "unmatched_countries": unmatched,
+        "unverified_countries": unverified,
+        "inherited_country": inherited,
         "nationality_dependent": bool(topics),
         "source": "mofa" if direct else "fcdo",
         "mofa_topics": topics,

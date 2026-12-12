@@ -1,3 +1,4 @@
+import pytest
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
@@ -149,3 +150,18 @@ def test_travel_chat():
 
     assert response.status_code == 200
     assert response.json() == expected
+
+
+def test_named_in_checks_question_text():
+    from services.travel.country_names import korean_names_ready, named_in
+
+    if not korean_names_ready():
+        pytest.skip("외교부 데이터(data/mofa)가 없으면 한국어 이름 확인을 건너뜁니다.")
+
+    assert named_in("일본에서 운전하려면 뭐가 필요해?", "japan")
+    assert named_in("두바이에서 술 마셔도 돼?", "united-arab-emirates")
+    assert named_in("인도네시아 수돗물 마셔도 돼?", "indonesia")
+    # LLM이 가상 국가를 실제 나라로 바꿔도 질문에 그 이름이 없으면 통과하지 못합니다.
+    assert not named_in("엘도라도 왕국 입국할 때 비자 필요해?", "el-salvador")
+    assert not named_in("제노비아 공국에 술 가져가도 돼?", "libya")
+    assert not named_in("그럼 전자담배는?", "japan")
