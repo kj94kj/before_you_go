@@ -7,9 +7,19 @@ python evaluate_travel.py            # 검색 평가(vector / keyword / hybrid)
 python evaluate_travel.py --abstain  # 보류해야 할 질문을 보류하는지 + 한국 국민 기준 질문을 외교부 데이터로 답하는지
 python evaluate_travel.py --answer   # 답변 품질: 근거 일치도 / 답변 관련성(LLM 채점) / 인용 정확도
 python evaluate_travel.py --check    # 정답 키워드가 문서에 아직 있는지 확인 (LLM·DB 불필요)
+
+비용 줄이기 (LLM 채점이 가장 비쌉니다):
+python evaluate_travel.py --answer --only 껌,japan   # 질문·나라·유형에 이 말이 들어간 문항만 실행
+같은 입력의 LLM 결과(검색 계획, 답변, 채점)는 data/eval_cache.json 에 저장해 다시 씁니다.
+프롬프트나 검색 결과가 바뀐 문항만 새로 호출됩니다. --no-cache 를 붙이면 전부 새로 호출합니다
+(실행마다 결과가 흔들리는지 볼 때만 쓰세요).
 """
 import asyncio
+import atexit
+import hashlib
+import json
 import sys
+from pathlib import Path
 
 from travel_eval_cases import ABSTAIN_CASES, GOLD_CASES, MOFA_CASES
 
@@ -35,6 +45,76 @@ def find_rank(documents, expected):
             return None
         ranks.append(rank)
     return max(ranks)
+
+
+CACHE_FILE = Path("data/eval_cache.json")
+USE_CACHE = "--no-cache" not in sys.argv
+cache = json.loads(CACHE_FILE.read_text(encoding="utf-8")) if USE_CACHE and CACHE_FILE.exists() else {}
+calls = {"new": 0, "cached": 0}
+
+
+class CachedChain:
+    """같은 입력이면 LLM을 다시 부르지 않고 저장해 둔 결과를 돌려줍니다.
+
+    salt 에 프롬프트와 모델 이름을 넣어서, 프롬프트를 바꾸면 자동으로 새로 호출됩니다.
+    """
+
+    def __init__(self, chain, salt, output_type):
+        self.chain = chain
+        self.salt = salt
+        self.output_type = output_type
+
+    async def ainvoke(self, inputs, *args, **kwargs):
+        text = json.dumps([self.salt, inputs], ensure_ascii=False, sort_keys=True, default=str)
+        key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if USE_CACHE and key in cache:
+            calls["cached"] += 1
+            return self.output_type(**cache[key])
+        result = await self.chain.ainvoke(inputs, *args, **kwargs)
+        calls["new"] += 1
+        cache[key] = result.model_dump()
+        return result
+
+
+def prompt_text(prompt):
+    return "".join(message.prompt.template for message in prompt.messages)
+
+
+def cache_service_chains():
+    """서비스 코드는 그대로 두고, 평가할 때만 검색 계획과 답변 생성 호출을 캐시로 감쌉니다."""
+    from schemas.rag import RagAnswer
+    from services.travel import generation, retrieval
+
+    retrieval.plan_chain = CachedChain(
+        retrieval.plan_chain,
+        [prompt_text(retrieval.plan_prompt), retrieval.SearchPlan.model_json_schema(),
+         retrieval.plan_llm.model_name],
+        retrieval.SearchPlan,
+    )
+    generation.structured_chain = CachedChain(
+        generation.structured_chain,
+        [prompt_text(generation.answer_prompt), generation.llm.model_name],
+        RagAnswer,
+    )
+
+
+@atexit.register
+def save_cache():
+    if calls["new"]:
+        CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    if calls["new"] or calls["cached"]:
+        print(f"\nLLM 호출: 새로 {calls['new']}번, 저장된 결과 재사용 {calls['cached']}번")
+
+
+def select_cases(words):
+    """--only 로 고른 문항만 남깁니다. 질문, 나라, 정답 키워드, 유형 어디에든 그 말이 있으면 고릅니다."""
+    for cases in (GOLD_CASES, ABSTAIN_CASES, MOFA_CASES):
+        cases[:] = [
+            case for case in cases
+            if any(word.lower() in str(case).lower() for word in words)
+        ]
+    print(f"--only {words}: 답변 {len(GOLD_CASES)}문항, 보류 {len(ABSTAIN_CASES)}문항, 외교부 {len(MOFA_CASES)}문항\n")
 
 
 CONCURRENCY = 8  # OpenAI 속도 제한에 걸리지 않게 동시 호출 수를 제한합니다.
@@ -78,7 +158,7 @@ def evaluate(plans, mode, k=5):
 
         print(f"{mode:7} | 순위={rank} | 나라={slugs} | {question} → {plan.english_query}")
 
-    n = len(GOLD_CASES)
+    n = len(GOLD_CASES) or 1
     print(
         f"{mode:7} | Recall@{k}={hits / n:.3f} | MRR@{k}={rr_sum / n:.3f} "
         f"| 나라 추출 정확도={country_ok / n:.3f}\n"
@@ -102,7 +182,7 @@ async def evaluate_abstain():
             f"answerable={result['answerable']} | [{kind}] {question}\n"
             f"  → {result['answer'][:80]}"
         )
-    print(f"\n보류율={abstained / len(ABSTAIN_CASES):.3f}\n")
+    print(f"\n보류율={abstained / (len(ABSTAIN_CASES) or 1):.3f}\n")
 
     # 반대로, 답할 수 있는 질문을 잘못 보류하지 않는지도 봅니다.
     wrong = 0
@@ -110,7 +190,7 @@ async def evaluate_abstain():
         if not result["answerable"]:
             wrong += 1
             print(f"오보류 | {question}\n  → {result['answer'][:80]}")
-    print(f"\n오보류율={wrong / len(GOLD_CASES):.3f}\n")
+    print(f"\n오보류율={wrong / (len(GOLD_CASES) or 1):.3f}\n")
 
     # 한국 국민 기준 질문: 외교부 데이터로 답했고, 기대한 사실이 답변에 모두 있어야 정답입니다.
     correct = 0
@@ -124,7 +204,7 @@ async def evaluate_abstain():
         correct += ok
         first_line = result["answer"].splitlines()[0][:80]
         print(f"{'정답' if ok else '오답'} | answerable={result['answerable']} | {question}\n  → {first_line}")
-    print(f"\n외교부 조회 정답률={correct / len(MOFA_CASES):.3f} ({correct}/{len(MOFA_CASES)})")
+    print(f"\n외교부 조회 정답률={correct / (len(MOFA_CASES) or 1):.3f} ({correct}/{len(MOFA_CASES)})")
 
 
 JUDGE_SYSTEM = (
@@ -149,8 +229,12 @@ async def judge_answers(results):
     class Judgement(BaseModel):
         claims: list[Claim]
 
-    judge = ChatOpenAI(model="gpt-4o", temperature=0).with_structured_output(
-        Judgement, method="json_schema"
+    judge = CachedChain(
+        ChatOpenAI(model="gpt-4o", temperature=0).with_structured_output(
+            Judgement, method="json_schema"
+        ),
+        ["faithfulness", "gpt-4o"],
+        Judgement,
     )
 
     def messages(result):
@@ -184,8 +268,12 @@ async def judge_relevance(questions, results):
         score: int = Field(ge=1, le=5)
         reason: str
 
-    judge = ChatOpenAI(model="gpt-4o", temperature=0).with_structured_output(
-        Relevance, method="json_schema"
+    judge = CachedChain(
+        ChatOpenAI(model="gpt-4o", temperature=0).with_structured_output(
+            Relevance, method="json_schema"
+        ),
+        ["relevance", "gpt-4o"],
+        Relevance,
     )
     return await gather_limited(
         judge.ainvoke([
@@ -244,7 +332,7 @@ async def evaluate_answers():
         if relevance.score < 5:
             print(f"  관련성 감점: {relevance.reason}")
 
-    n = len(GOLD_CASES)
+    n = len(GOLD_CASES) or 1
     print(
         f"\n근거 일치도={faith_sum / n:.3f} (근거 없는 주장 {claim_bad}/{claim_total}) "
         f"| 답변 관련성={relevance_sum / n:.2f}/5 | 인용 정확도={cite_ok / n:.3f}"
@@ -279,9 +367,15 @@ def check_keywords():
 
 
 if __name__ == "__main__":
+    if "--only" in sys.argv:
+        select_cases(sys.argv[sys.argv.index("--only") + 1].split(","))
+
     if "--check" in sys.argv:
         check_keywords()
-    elif "--answer" in sys.argv:
+        sys.exit()
+
+    cache_service_chains()
+    if "--answer" in sys.argv:
         asyncio.run(evaluate_answers())
     elif "--abstain" in sys.argv:
         asyncio.run(evaluate_abstain())

@@ -23,6 +23,7 @@ python evaluate_travel.py              # Recall@5 / MRR / 나라 추출 정확�
 python evaluate_travel.py --abstain    # 보류율 / 오보류율 / 외교부 조회 정답률
 python evaluate_travel.py --answer     # 답변 품질: 근거 일치도 / 답변 관련성(LLM 채점) / 인용 정확도
 python evaluate_travel.py --check      # 정답 키워드·외교부 사실이 데이터에 아직 있는지 확인 (LLM·DB 불필요)
+python evaluate_travel.py --answer --only 껌,japan   # 고른 문항만 실행 (질문·나라·유형에 이 말이 들어간 문항)
 fastapi dev main.py                    # /travel/chat, /travel/chat/stream, /travel/search, /travel/countries
 ```
 
@@ -194,6 +195,16 @@ vector MRR의 차이는 검색 코드가 아니라 LLM이 만드는 영어 검�
 - 정리하면 문서의 답이 조건부인 질문에 한 단어 결론을 요구하면 gpt-4o-mini는 조건을 뭉갭니다.
 - 그래서 이 줄은 넣지 않았습니다. "영국 운전면허증"을 "자국 운전면허증"으로 풀어 쓰는 줄만 채택했습니다.
   다만 "IDP는 영국 밖에서 살 수 없다" 같은 영국 한정 절차는 아직 답변에 남습니다.
+
+### 평가 비용 줄이기
+
+프롬프트를 바꿀 때마다 전체 문항을 gpt-4o로 다시 채점하다 보니 이틀에 약 3.6달러가 들었습니다. 두 가지로 줄였습니다.
+
+- **바뀐 문항만 실행**: `--only 껌,japan`처럼 질문, 나라, 정답 키워드, 유형에 그 말이 들어간 문항만 돌립니다.
+- **결과 저장 후 재사용**: 검색 계획, 답변, 채점 결과를 입력(프롬프트 + 모델 + 질문 + 검색된 문서)의 해시로
+  `data/eval_cache.json`에 저장합니다. 입력이 같으면 LLM을 다시 부르지 않고, 프롬프트를 바꾸면 그 단계만 새로 호출됩니다.
+  같은 평가를 두 번 돌리면 두 번째는 LLM 호출이 0번입니다. 실행 끝에 새 호출 수와 재사용 수를 출력합니다.
+- 실행마다 결과가 흔들리는지 볼 때만 `--no-cache`로 전부 새로 호출합니다.
 
 ### LLM 채점을 사람 채점으로 검증
 
