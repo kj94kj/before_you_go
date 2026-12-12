@@ -4,14 +4,14 @@
 질문과 정답은 travel_eval_cases.py 에 있습니다.
 
 python evaluate_travel.py            # 검색 평가(vector / keyword / hybrid)
-python evaluate_travel.py --abstain  # 문서에 없는 질문에 답을 보류하는지 확인
+python evaluate_travel.py --abstain  # 보류해야 할 질문을 보류하는지 + 한국 국민 기준 질문을 외교부 데이터로 답하는지
 python evaluate_travel.py --answer   # 답변 품질: 근거 일치도 / 답변 관련성(LLM 채점) / 인용 정확도
 python evaluate_travel.py --check    # 정답 키워드가 문서에 아직 있는지 확인 (LLM·DB 불필요)
 """
 import asyncio
 import sys
 
-from travel_eval_cases import ABSTAIN_CASES, GOLD_CASES
+from travel_eval_cases import ABSTAIN_CASES, GOLD_CASES, MOFA_CASES
 
 
 def is_relevant(doc, country_slug, keywords):
@@ -92,6 +92,8 @@ async def evaluate_abstain():
         ask(question, [], country=country_slug) for question, country_slug, _ in ABSTAIN_CASES
     )
     gold_results = await gather_limited(ask(question, []) for question, _ in GOLD_CASES)
+    # 나라를 지정하지 않고 질문 이해 단계부터 태워서 외교부 조회로 가는지까지 봅니다.
+    mofa_results = await gather_limited(ask(question, []) for question, _, _ in MOFA_CASES)
 
     abstained = 0
     for (question, country_slug, kind), result in zip(ABSTAIN_CASES, abstain_results):
@@ -108,7 +110,21 @@ async def evaluate_abstain():
         if not result["answerable"]:
             wrong += 1
             print(f"오보류 | {question}\n  → {result['answer'][:80]}")
-    print(f"\n오보류율={wrong / len(GOLD_CASES):.3f}")
+    print(f"\n오보류율={wrong / len(GOLD_CASES):.3f}\n")
+
+    # 한국 국민 기준 질문: 외교부 데이터로 답했고, 기대한 사실이 답변에 모두 있어야 정답입니다.
+    correct = 0
+    for (question, country_slug, facts), result in zip(MOFA_CASES, mofa_results):
+        ok = (
+            result["answerable"]
+            and result["search"]["source"] == "mofa"
+            and result["search"]["countries"] == [country_slug]
+            and all(fact in result["answer"] for fact in facts)
+        )
+        correct += ok
+        first_line = result["answer"].splitlines()[0][:80]
+        print(f"{'정답' if ok else '오답'} | answerable={result['answerable']} | {question}\n  → {first_line}")
+    print(f"\n외교부 조회 정답률={correct / len(MOFA_CASES):.3f} ({correct}/{len(MOFA_CASES)})")
 
 
 JUDGE_SYSTEM = (
@@ -247,7 +263,19 @@ def check_keywords():
             if count == 0:
                 missing += 1
             print(f"{'없음' if count == 0 else f'{count:2}개'} | {country_slug} {keywords} | {question}")
-    print(f"\n질문 {len(GOLD_CASES)}개 중 정답 청크가 없는 항목: {missing}개")
+    print(f"\n질문 {len(GOLD_CASES)}개 중 정답 청크가 없는 항목: {missing}개\n")
+
+    # 외교부 데이터를 다시 받은 뒤에도 기대한 사실이 그대로인지 확인합니다.
+    from services.travel import mofa
+    from services.travel.generation import mofa_topics
+
+    changed = 0
+    for question, country_slug, facts in MOFA_CASES:
+        answer = mofa.answer(mofa_topics(question, True), [country_slug], question)["answer"]
+        lost = [fact for fact in facts if fact not in answer]
+        changed += bool(lost)
+        print(f"{'달라짐' if lost else '그대로'} | {country_slug} {lost or facts} | {question}")
+    print(f"\n외교부 질문 {len(MOFA_CASES)}개 중 기대한 사실이 달라진 항목: {changed}개")
 
 
 if __name__ == "__main__":
