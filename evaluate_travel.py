@@ -5,7 +5,7 @@
 
 python evaluate_travel.py            # 검색 평가(vector / keyword / hybrid)
 python evaluate_travel.py --abstain  # 문서에 없는 질문에 답을 보류하는지 확인
-python evaluate_travel.py --answer   # 답변 품질: 근거 일치도(LLM 채점) / 인용 정확도
+python evaluate_travel.py --answer   # 답변 품질: 근거 일치도 / 답변 관련성(LLM 채점) / 인용 정확도
 python evaluate_travel.py --check    # 정답 키워드가 문서에 아직 있는지 확인 (LLM·DB 불필요)
 """
 import asyncio
@@ -147,6 +147,39 @@ async def judge_answers(results):
     return await gather_limited(judge.ainvoke(messages(result)) for result in results)
 
 
+RELEVANCE_SYSTEM = (
+    "당신은 RAG 답변을 채점합니다. 답변이 질문에 얼마나 직접 답하는지 1~5점으로 매기세요. "
+    "사실이 맞는지는 보지 말고, 묻는 것에 답했는지만 보세요.\n"
+    "5: 묻는 것에 바로, 빠짐없이 답함\n"
+    "4: 답은 했지만 핵심이 늦게 나오거나 군더더기가 많음\n"
+    "3: 일부만 답함 (예: 두 나라를 물었는데 한 나라만, 비교를 물었는데 어느 쪽인지 결론이 없음)\n"
+    "2: 관련된 이야기는 하지만 묻는 것에는 답하지 않음\n"
+    "1: 동문서답\n"
+    "reason에는 감점 이유를 한 문장으로 쓰세요. 5점이면 빈 문자열입니다."
+)
+
+
+async def judge_relevance(questions, results):
+    """답변이 질문에 직접 답하는지 LLM이 1~5점으로 채점합니다."""
+    from langchain_openai import ChatOpenAI
+    from pydantic import BaseModel, Field
+
+    class Relevance(BaseModel):
+        score: int = Field(ge=1, le=5)
+        reason: str
+
+    judge = ChatOpenAI(model="gpt-4o", temperature=0).with_structured_output(
+        Relevance, method="json_schema"
+    )
+    return await gather_limited(
+        judge.ainvoke([
+            ("system", RELEVANCE_SYSTEM),
+            ("human", f"질문:\n{question}\n\n답변:\n{result['answer']}"),
+        ])
+        for question, result in zip(questions, results)
+    )
+
+
 def cites_gold(result, country_slug, keywords):
     """인용한 출처 중에 정답 청크(정답 나라 + 정답 키워드)가 있는지 봅니다."""
     cited = [s for s in result["sources"] if s["number"] in result["citations"]]
@@ -162,12 +195,17 @@ async def evaluate_answers():
 
     results = await gather_limited(ask(question, []) for question, _ in GOLD_CASES)
     judgements = await judge_answers(results)
+    relevances = await judge_relevance([question for question, _ in GOLD_CASES], results)
 
     cite_ok = 0
     faith_sum = 0.0
     claim_total = 0
     claim_bad = 0
-    for (question, expected), result, judgement in zip(GOLD_CASES, results, judgements):
+    relevance_sum = 0
+    for (question, expected), result, judgement, relevance in zip(
+        GOLD_CASES, results, judgements, relevances
+    ):
+        relevance_sum += relevance.score
         cited = all(cites_gold(result, slug, kws) for slug, kws in expected.items())
         cite_ok += cited
 
@@ -178,17 +216,22 @@ async def evaluate_answers():
         claim_total += len(claims)
         claim_bad += len(bad)
 
-        print(f"인용={'O' if cited else 'X'} | 근거={faith:.2f} ({len(claims) - len(bad)}/{len(claims)}) | {question}")
-        if not cited or bad:
+        print(
+            f"인용={'O' if cited else 'X'} | 근거={faith:.2f} ({len(claims) - len(bad)}/{len(claims)}) "
+            f"| 관련성={relevance.score} | {question}"
+        )
+        if not cited or bad or relevance.score < 5:
             print(f"  답변: {result['answer']}")
             print(f"  인용 {result['citations']} / 검색된 소제목 {[s['section'] for s in result['sources']]}")
         for claim in bad:
             print(f"  근거 없음: {claim}")
+        if relevance.score < 5:
+            print(f"  관련성 감점: {relevance.reason}")
 
     n = len(GOLD_CASES)
     print(
         f"\n근거 일치도={faith_sum / n:.3f} (근거 없는 주장 {claim_bad}/{claim_total}) "
-        f"| 인용 정확도={cite_ok / n:.3f}"
+        f"| 답변 관련성={relevance_sum / n:.2f}/5 | 인용 정확도={cite_ok / n:.3f}"
     )
 
 
