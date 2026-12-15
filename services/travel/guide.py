@@ -6,6 +6,10 @@
 """
 import re
 
+from services.travel.driving_license import DRIVING_WORDS, convention_1968
+from services.travel.country_names import display_name
+from services.travel.mofa import embassy_contact
+
 SOURCE_URL = "https://www.0404.go.kr"
 
 # (id, 주제 이름, 화면에 보여 줄 키워드, 질문 문구). {country} 자리에 나라 이름이 들어갑니다.
@@ -72,6 +76,24 @@ def question_for(topic_id: str, country: str) -> str:
 # FCDO 문서는 영국 기준이라 한국 법 이야기가 없습니다. (상비약 안내는 ingredients.py)
 # 그 빈자리는 LLM이 지어내지 않도록 고정 문구로 알리고 외교부로 안내합니다.
 # 답변 글에 섞지 않고 따로 보내서, 근거 일치도 채점과 다음 질문의 맥락에 들어가지 않게 합니다.
+DRIVING_NOTICE = (
+    "운전면허를 인정하는지, 어떤 국제운전면허증이 필요한지는 면허를 발급한 나라에 따라 다릅니다. "
+    "한국에서 발급받은 면허로 운전할 수 있는지는 출발 전에 {where}에서 확인하세요."
+)
+DRIVING_WHERE = f"방문할 나라의 대사관이나 외교부 해외안전여행({SOURCE_URL})"
+
+# 한국 면허 표에 없고, FCDO 문서에 협약 연도가 적힌 나라 (driving_license.convention_1968)
+CONVENTION_NOTICES = {
+    "only": (
+        "{name}: 한국에서 발급하는 국제운전면허증(1949년 협약)으로는 운전할 수 없습니다. "
+        "현지 면허가 필요한지 {where}에서 확인하세요."
+    ),
+    "needs": (
+        "{name}: 문서에는 1968년 협약 국제운전면허증이 필요하다고 나옵니다. 한국에서 발급하는 것은 1949년 협약이라 "
+        "인정되지 않을 수 있으니, 출발 전에 {where}에서 확인하세요."
+    ),
+}
+
 NOTICES = [
     (
         re.compile(r"마약|대마|마리화나|cannabis|weed", re.IGNORECASE),
@@ -80,20 +102,49 @@ NOTICES = [
         f"외교부 해외안전여행({SOURCE_URL})에서 확인하세요.",
     ),
     (
-        # 음주운전 처벌만 묻는 질문에는 붙이지 않습니다.
-        re.compile(r"(?<!음주)(?<!음주 )운전|면허|렌터카|렌트카|오토바이|스쿠터"),
-        "운전면허를 인정하는지, 어떤 국제운전면허증이 필요한지는 면허를 발급한 나라에 따라 다릅니다. "
-        "한국에서 발급받은 면허로 운전할 수 있는지는 출발 전에 방문할 나라의 대사관이나 "
-        f"외교부 해외안전여행({SOURCE_URL})에서 확인하세요.",
+        # 한국 면허 표(driving_license.py)로 답한 나라에는 같은 말이 되므로 붙이지 않습니다.
+        DRIVING_WORDS,
+        DRIVING_NOTICE.format(where=DRIVING_WHERE),
     ),
 ]
 
 
-def notices_for(question: str, missing: list[str] = ()) -> list[str]:
-    notices = [text for words, text in NOTICES if words.search(question)]
+def notices_for(question: str, missing: list[str] = (), unlisted: list[str] | None = None) -> list[str]:
+    """unlisted: 물어본 나라 가운데 한국 면허 표에 없는 나라. 빈 목록이면 운전 안내를 붙이지 않습니다."""
+    notices = []
+    for words, text in NOTICES:
+        if not words.search(question):
+            continue
+        if words is DRIVING_WORDS and unlisted is not None:
+            notices.extend(driving_notices(unlisted))
+            continue
+        notices.append(text)
     if VAPE in missing:
         notices.append(VAPE_MISSING_NOTICE)
     return notices
+
+
+def driving_notices(country_slugs: list[str]) -> list[str]:
+    notices = []
+    others = []
+    for slug in country_slugs:
+        found = convention_1968(slug)
+        if found:
+            notices.append(CONVENTION_NOTICES[found[0]].format(name=display_name(slug), where=embassies_for([slug])))
+        else:
+            others.append(slug)
+    if others:
+        notices.append(DRIVING_NOTICE.format(where=embassies_for(others)))
+    return notices
+
+
+def embassies_for(country_slugs: list[str]) -> str:
+    """면허를 물어볼 곳: 그 나라에 있는 한국 공관. 공관이 없는 나라가 섞여 있으면 일반 안내도 덧붙입니다."""
+    contacts = [embassy_contact(slug) for slug in country_slugs]
+    places = [contact for contact in contacts if contact]
+    if None in contacts:
+        places.append(DRIVING_WHERE)
+    return ", ".join(places)
 
 
 # 질문이 묻는 것(가운데)이 검색된 문서(오른쪽)에 한 번도 나오지 않는 경우를 코드로 확인합니다.

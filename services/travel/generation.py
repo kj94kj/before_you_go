@@ -7,7 +7,7 @@ from langchain_openai import ChatOpenAI
 from langsmith import traceable
 
 from schemas.rag import RagAnswer, RagTurn
-from services.travel import mofa
+from services.travel import driving_license, mofa
 from services.travel.country_names import display_name, named_in
 from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
 from services.travel.ingredients import ingredient_notes
@@ -134,10 +134,19 @@ def drop_uk_only(text: str) -> str:
     return text
 
 
+def text_for_llm(doc, license_slugs) -> str:
+    text = drop_uk_only(doc.page_content)
+    if doc.metadata.get("country_slug") in license_slugs and not doc.metadata.get("korean_license"):
+        text = driving_license.drop_uk_license(text)
+    return text
+
+
 def format_documents(documents) -> str:
+    # 한국 면허 표가 들어 있는 나라는 FCDO 문서의 영국 면허 문장을 뺍니다.
+    license_slugs = {doc.metadata["country_slug"] for doc in documents if doc.metadata.get("korean_license")}
     return "\n\n".join(
         f"[문서 {i}] {doc.metadata['country']} / {doc.metadata['section']} "
-        f"(업데이트: {doc.metadata.get('updated_at', '')[:10]})\n{drop_uk_only(doc.page_content)}"
+        f"(업데이트: {doc.metadata.get('updated_at', '')[:10]})\n{text_for_llm(doc, license_slugs)}"
         for i, doc in enumerate(documents, start=1)
     )
 
@@ -145,6 +154,9 @@ def format_documents(documents) -> str:
 def format_context(documents, search_info) -> str:
     """참고 문서 글. 질문이 묻는 주제가 문서에 없으면 그 사실을 끝에 적어 LLM이 지어내지 않게 합니다."""
     context = format_documents(documents)
+    note = driving_license.context_note(documents)
+    if note:
+        context += "\n\n" + note
     missing = search_info.get("missing_topics")
     if missing:
         context += "\n\n" + MISSING_NOTE.format(topics=", ".join(missing))
@@ -218,12 +230,20 @@ async def prepare(question, history, country, mode, top_k):
 
     missing = missing_topics(question, documents) if documents else []
 
+    # 운전 질문이면 한국 면허 기준 표의 값을 참고 문서 맨 앞에 넣습니다. FCDO의 면허 이야기는 영국 면허 기준입니다.
+    licenses = [] if refusal or direct else driving_license.license_documents(question, country_slugs)
+    licensed = {doc.metadata["country_slug"] for doc in licenses if not doc.metadata.get("fcdo_basis")}
+    documents = licenses + documents
+
     search_info = {
         "countries": country_slugs,
         # 화면의 추천 질문("태국의 운전 규정")에 쓰는 한국어 나라 이름입니다.
         "country_labels": [display_name(slug) for slug in country_slugs],
         # 한국 법처럼 FCDO 문서에 없는 부분의 고정 안내. 나라를 알 때만 붙입니다.
-        "notices": notices_for(question, missing) if country_slugs else [],
+        # 면허 안내는 한국 면허 표에 없는 나라만, 그 나라에 있는 한국 대사관 연락처와 함께 붙입니다.
+        "notices": notices_for(
+            question, missing, unlisted=[slug for slug in country_slugs if slug not in licensed]
+        ) if country_slugs else [],
         # 상비약 질문이면 이 나라 문서에 이름이 적힌 약 성분. 화면은 답변보다 먼저 보여 줍니다.
         "ingredients": [] if direct else ingredient_notes(question, country_slugs),
         "missing_topics": missing,
@@ -272,8 +292,15 @@ async def ask(question, history, country=None, mode="hybrid", top_k=5):
         "citations": citations if result.answerable else [],
         "sources": make_sources(documents),
         "search": search_info,
-        "license": LICENSE_NOTICE,
+        "license": license_text_for(documents),
     }
+
+
+def license_text_for(documents) -> str:
+    """답변 아래 출처 문구. 한국 면허 표를 함께 썼으면 그 출처도 적습니다."""
+    if any(doc.metadata.get("korean_license") and not doc.metadata.get("fcdo_basis") for doc in documents):
+        return f"{LICENSE_NOTICE} {driving_license.LICENSE_NOTICE}"
+    return LICENSE_NOTICE
 
 
 def cited_numbers(text: str, count: int) -> list[int]:
@@ -382,4 +409,4 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
 
     if sent < len(answer):
         yield {"event": "delta", "data": {"content": answer[sent:]}}
-    yield done("answer", citations)
+    yield done("answer", citations, license_text_for(documents))

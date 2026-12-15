@@ -269,6 +269,22 @@ def describe_embassy(rows: list[dict], question: str = "") -> str | None:
     return "\n\n".join(blocks)
 
 
+# 공관 코드(embassy_cd)로 만드는 공관 홈페이지 주소 (예: mn → 주몽골 대한민국 대사관)
+EMBASSY_SITE = "https://overseas.mofa.go.kr/{code}-ko/index.do"
+
+
+def embassy_contact(slug: str) -> str | None:
+    """그 나라에 있는 한국 공관 한 곳의 이름, 전화, 홈페이지를 한 줄로. 대사관이 먼저이고, 공관이 없으면 None."""
+    rows = load("embassy")[1].get(SLUG_TO_ISO2.get(slug, ""))
+    if not rows:
+        return None
+    row = min(rows, key=lambda row: row.get("embassy_ty_cd_nm") != "대사관")
+    phone = clean(row.get("tel_no"))
+    details = [f"전화 {phone}"] if phone else []
+    details.append(EMBASSY_SITE.format(code=row["embassy_cd"]))
+    return f"{clean(row['embassy_kor_nm'])}({', '.join(details)})"
+
+
 DESCRIBERS = {
     "entry_visa": describe_entry_visa,
     "travel_alarm": describe_travel_alarm,

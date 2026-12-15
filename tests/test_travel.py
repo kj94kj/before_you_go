@@ -303,8 +303,9 @@ def test_notices_cover_korean_law_only():
     # 상비약은 답변 위의 성분 안내(ingredients.py)로만 알립니다. 아래 카드가 그 안내와 어긋난 적이 있습니다.
     assert notices_for(question_for("medicine", "태국")) == []
     assert notices_for(question_for("manners", "일본")) == []
-    # 면허 인정 여부는 발급한 나라에 따라 달라서 운전 질문에도 안내를 붙입니다.
-    assert "면허를 발급한 나라" in notices_for(question_for("driving", "일본"))[0]
+    # 한국 면허 표에 없는 나라의 운전 질문에는 안내를 붙이고, 표로 답한 나라에는 붙이지 않습니다.
+    assert "면허를 발급한 나라" in notices_for(question_for("driving", "인도네시아"))[0]
+    assert notices_for(question_for("driving", "일본"), unlisted=[]) == []
     assert notices_for("브라질에서 음주운전하면 처벌이 어떻게 돼?") == []
 
 
@@ -319,6 +320,68 @@ def test_uk_only_licence_sentences_do_not_reach_llm():
     assert "outside the UK" not in cleaned and "paper" not in cleaned and "sticker" not in cleaned
     assert "Get an IDP before you travel." in cleaned
     assert "You can use an IDP for one year." in cleaned and "You must wear a seatbelt." in cleaned
+
+
+def test_korean_license_table_values():
+    from services.travel import driving_license as table
+    from services.travel.parse import load_countries
+
+    assert "국제운전면허증이 필요합니다" in table.describe("france")
+    assert "국제운전면허증이 필요합니다" in table.describe("germany")
+    assert "둘 중 하나만" in table.describe("turkey")
+    assert "현지 면허가 필요합니다" in table.describe("china")
+    assert "일부 주에서만" in table.describe("mexico")
+    # 목록에 없는 나라는 "안 된다"고 단정하지 않고 값을 비워 둡니다.
+    assert table.describe("indonesia") is None
+
+    listed = table.ENGLISH_OK | table.IDP_OK | set(table.ENGLISH_REGIONS)
+    assert not listed & set(table.LOCAL_ONLY)
+    assert set(table.EXTRA) <= listed
+    countries = load_countries()
+    if countries:
+        assert listed | set(table.LOCAL_ONLY) <= set(countries)
+
+
+def test_korean_license_goes_first_in_context():
+    from services.travel.driving_license import license_documents
+
+    licenses = license_documents("프랑스에서 운전하려면 뭐가 필요해?", ["france"])
+    context = generation.format_context(licenses + [DOCUMENT], {})
+
+    assert context.startswith("[문서 1] 프랑스 / 한국 운전면허 인정 여부")
+    assert "[문서 2] Singapore" in context
+    assert "[확인] [문서 1]은 한국에서 받은 면허에 대한 확정 정보" in context
+    assert "한국도로교통공단" in generation.license_text_for(licenses + [DOCUMENT])
+
+    # 운전 질문이 아니거나 음주운전 처벌만 물으면 넣지 않고, 다른 질문의 글은 그대로입니다.
+    assert license_documents("프랑스 치안 어때?", ["france"]) == []
+    assert license_documents("브라질에서 음주운전하면 처벌이 어떻게 돼?", ["brazil"]) == []
+    assert generation.format_context([DOCUMENT], {}) == generation.format_documents([DOCUMENT])
+    # 오토바이를 물으면 보통면허로는 안 된다는 점을 함께 넣습니다.
+    assert "2종 소형" in license_documents("태국에서 오토바이 타도 돼?", ["thailand"])[0].page_content
+
+
+def test_uk_licence_sentences_dropped_only_with_korean_table():
+    from services.travel.driving_license import license_documents
+
+    australia = Document(
+        page_content=(
+            "Australia - Road travel\nYou can use a UK photocard driving licence to drive in Australia. "
+            "If you have a permanent visa, you can drive using your UK licence for up to 3 months. "
+            "To continue driving, you must get an Australian licence within this 3-month period. "
+            "You must always wear a seat belt. "
+            "Hire car companies often have stricter requirements, such as holding an IDP."
+        ),
+        metadata={**DOCUMENT.metadata, "country": "Australia", "country_slug": "australia"},
+    )
+    licenses = license_documents("호주의 운전 규정", ["australia"])
+    with_table = generation.format_documents(licenses + [australia])
+
+    assert "UK" not in with_table and "3-month" not in with_table
+    assert "Australia - Road travel" in with_table
+    assert "seat belt" in with_table and "Hire car companies" in with_table
+    # 표가 없으면(운전 질문이 아니거나 목록에 없는 나라) 문서를 그대로 둡니다.
+    assert "UK photocard driving licence" in generation.format_documents([australia])
 
 
 def test_display_name_can_be_asked_again():
@@ -384,6 +447,50 @@ def test_stream_abstain_does_not_contradict_ingredient_note():
     events = stream_events(([DOCUMENT], "없음", info, generation.NO_ANSWER, None), ["NO_ANSWER"])
 
     assert generation.LIKELY_FINE not in events[2][1]["message"]
+
+
+def test_driving_notice_points_to_korean_embassy(monkeypatch):
+    from services.travel import mofa
+    from services.travel.guide import notices_for, question_for
+
+    rows = {"MN": [
+        {"embassy_ty_cd_nm": "총영사관", "embassy_kor_nm": "주 다른곳 대한민국 총영사관", "embassy_cd": "mn-x", "tel_no": "2"},
+        {"embassy_ty_cd_nm": "대사관", "embassy_kor_nm": "주 몽골 대한민국 대사관", "embassy_cd": "mn", "tel_no": "+976-1"},
+    ]}
+    monkeypatch.setattr(mofa, "load", lambda topic: ("2026-12-12", rows))
+    question = question_for("driving", "몽골")
+
+    notice = notices_for(question, unlisted=["mongolia"])[0]
+    assert "국제운전면허증(1949년 협약)으로는 운전할 수 없습니다" in notice
+    assert "주 몽골 대한민국 대사관(전화 +976-1, https://overseas.mofa.go.kr/mn-ko/index.do)에서 확인하세요" in notice
+    assert "총영사관" not in notice and "해외안전여행" not in notice
+
+    # 공관이 없는 나라는 기존 문구 그대로
+    assert notices_for(question, unlisted=["maldives"]) == notices_for(question)
+    both = notices_for(question, unlisted=["mongolia", "maldives"])
+    assert "주 몽골" in both[0] and "해외안전여행" in both[1]
+
+
+def test_1949_permit_rejected_only_when_document_says_so():
+    from services.travel import driving_license
+    from services.travel.guide import notices_for
+
+    def kind(slug):
+        found = driving_license.convention_1968(slug)
+        return found and found[0]
+
+    assert [kind(slug) for slug in ("mongolia", "nepal", "ukraine")] == ["only"] * 3
+    # 1968년 협약이 필요하다고만 적힌 나라는 안 된다고 단정하지 않습니다.
+    assert kind("kazakhstan") == "needs"
+    assert "인정되지 않을 수 있으니" in notices_for("운전해도 돼?", unlisted=["kazakhstan"])[0]
+    assert kind("brazil") is None and kind("indonesia") is None
+    # 터키 문서도 1949년 협약을 받지 않는다고 하지만, 한국 면허 표에 값이 있으면 표가 먼저입니다.
+    assert kind("turkey") is None
+
+    doc = driving_license.license_documents("몽골에서 운전해도 돼?", ["mongolia"])[0]
+    assert "운전할 수 없습니다" in doc.page_content
+    assert "gov.uk" in doc.metadata["source"]
+    assert driving_license.license_documents("카자흐스탄 운전", ["kazakhstan"]) == []
 
 
 def test_not_found_message_does_not_contradict_risk_notice():
