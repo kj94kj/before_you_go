@@ -21,7 +21,7 @@ const MESSAGES = {
 }
 
 /**
- * @param {{question: string, history: {question: string, answer: string}[]}} body
+ * @param {{question: string, history: {question: string, answer: string}[], input_type: 'typed' | 'suggested'}} body
  * @param {(event: string, data: any) => void} onEvent
  * @param {AbortSignal} [signal] 사용자가 "중지"를 누르면 끊기 위한 신호
  */
@@ -110,6 +110,23 @@ function parseBlock(block) {
     return { event, data: JSON.parse(data.join('\n')) }
   } catch {
     return null
+  }
+}
+
+/**
+ * 답변 평가(👍/👎)를 저장합니다. 저장됐으면 true.
+ * @param {{log_id: string, rating: 'up' | 'down', reason?: string | null, comment?: string}} body
+ */
+export async function sendFeedback(body) {
+  try {
+    const response = await fetch(`${API_BASE}/travel/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return response.ok
+  } catch {
+    return false
   }
 }
 

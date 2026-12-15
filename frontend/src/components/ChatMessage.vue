@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import FeedbackBar from './FeedbackBar.vue'
 
 const props = defineProps({
   message: { type: Object, required: true },
@@ -156,5 +157,7 @@ function seconds(ms) {
         </template>
       </p>
     </aside>
+
+    <FeedbackBar v-if="message.status === 'done' && message.logId" :message="message" />
   </div>
 </template>

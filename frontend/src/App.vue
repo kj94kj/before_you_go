@@ -7,7 +7,8 @@ import ChatMessage from './components/ChatMessage.vue'
 const HISTORY_TURNS = 6
 const STORAGE_KEY = 'before-you-go:messages'
 
-// 대화는 서버에 저장하지 않고 이 탭 안에만 둡니다(탭을 닫으면 사라집니다).
+// 화면의 대화는 이 탭 안에만 둡니다(탭을 닫으면 사라집니다).
+// 서버에는 질문과 답변이 한 건씩 로그(travel_qa_log)로 남습니다.
 const messages = ref(loadMessages())
 const draft = ref('')
 const busy = ref(false)
@@ -60,7 +61,7 @@ function onCountryEnter(event) {
 }
 
 function askTopic(topic, country) {
-  send(topic.question.replace('{country}', country))
+  send(topic.question.replace('{country}', country), 'suggested')
 }
 
 function loadMessages() {
@@ -105,7 +106,8 @@ async function scrollToBottom() {
   if (el) el.scrollTop = el.scrollHeight
 }
 
-async function send(text) {
+// inputType: 직접 입력(typed)인지 추천 질문 클릭(suggested)인지. 서버 로그에서 구분하는 데만 씁니다.
+async function send(text, inputType = 'typed') {
   const question = (text ?? draft.value).trim()
   if (!question || busy.value) return
 
@@ -113,7 +115,7 @@ async function send(text) {
   draft.value = ''
   busy.value = true
 
-  messages.value.push({ id: nextId++, role: 'user', text: question })
+  messages.value.push({ id: nextId++, role: 'user', text: question, inputType })
   const answer = reactive({
     id: nextId++,
     role: 'assistant',
@@ -129,6 +131,8 @@ async function send(text) {
     firstTokenMs: null,
     totalMs: null,
     stopped: false,
+    logId: null, // 서버 로그 번호. 있을 때만 👍/👎를 보여 줍니다.
+    feedback: null, // { rating, reason, comment }
   })
   messages.value.push(answer)
   scrollToBottom()
@@ -141,7 +145,7 @@ async function send(text) {
 
   try {
     await streamChat(
-      { question, history },
+      { question, history, input_type: inputType },
       (event, data) => {
         if (event === 'search') {
           answer.source = data.source
@@ -161,6 +165,7 @@ async function send(text) {
           answer.citations = data.citations || []
           answer.license = data.license || ''
           answer.source = data.source || answer.source
+          answer.logId = data.log_id || null
         }
         scrollToBottom()
       },
@@ -199,7 +204,7 @@ function retry(message) {
   if (!question || busy.value) return
   // 실패한 질문과 오류 안내를 지우고 같은 질문을 다시 보냅니다.
   messages.value.splice(index - 1, 2)
-  send(question.text)
+  send(question.text, question.inputType)
 }
 
 function reset() {

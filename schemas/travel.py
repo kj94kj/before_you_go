@@ -1,4 +1,5 @@
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -13,3 +14,13 @@ class TravelRequest(BaseModel):
     mode: Literal["vector", "keyword", "hybrid"] = "hybrid"
     top_k: int = Field(default=5, ge=1, le=10)
     history: list[RagTurn] = Field(default_factory=list)
+    # 로그에만 쓰는 값: typed(직접 입력), suggested(추천 질문 클릭)
+    input_type: Literal["typed", "suggested"] = "typed"
+
+
+class FeedbackRequest(BaseModel):
+    log_id: UUID
+    rating: Literal["up", "down"]
+    # 👎일 때만 쓰는 선택 항목: wrong(틀림), no_answer(답 안 함), incomplete(부족함)
+    reason: Literal["wrong", "no_answer", "incomplete"] | None = None
+    comment: str | None = Field(default=None, max_length=500)

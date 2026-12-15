@@ -625,3 +625,35 @@ a {
   color: var(--accent-text);
   font-weight: 600;
 }
+
+/* ── 답변 평가 (👍/👎) ─────────────────────────────── */
+.feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(88%, 620px);
+}
+
+.feedback-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.feedback-status {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.feedback input {
+  flex: 1;
+  min-width: 12em;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+}

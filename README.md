@@ -24,7 +24,8 @@ python evaluate_travel.py --abstain    # 보류율 / 오보류율 / 외교부 �
 python evaluate_travel.py --answer     # 답변 품질: 근거 일치도 / 답변 관련성(LLM 채점) / 인용 정확도
 python evaluate_travel.py --check      # 정답 키워드·외교부 사실이 데이터에 아직 있는지 확인 (LLM·DB 불필요)
 python evaluate_travel.py --answer --only 껌,japan   # 고른 문항만 실행 (질문·나라·유형에 이 말이 들어간 문항)
-fastapi dev main.py                    # /travel/chat, /travel/chat/stream, /travel/search, /travel/countries, /travel/guide
+fastapi dev main.py                    # /travel/chat, /travel/chat/stream, /travel/search, /travel/countries, /travel/guide, /travel/feedback
+python review_feedback.py              # 👎·보류 질문을 평가셋 형식으로 출력 (LLM 불필요, 서버를 한 번 켜서 테이블이 생긴 뒤)
 
 cd frontend && npm install && npm run dev   # 웹 화면: http://localhost:5173 (FastAPI 서버가 8000번에 켜져 있어야 함)
 ```
@@ -44,14 +45,15 @@ cd frontend && npm install && npm run dev   # 웹 화면: http://localhost:5173 
 
 ## 웹 화면 (2026-12-13)
 
-`frontend/`에 Vue 3 + Vite로 만든 채팅 화면이 있습니다. 로그인, 대화 저장, 배포는 아직 없습니다.
+`frontend/`에 Vue 3 + Vite로 만든 채팅 화면이 있습니다. 로그인과 배포는 아직 없습니다.
 
 - 첫 화면에 추천 질문 가이드(자주 문제 되는 8개 주제)가 있고, 답변은 글자가 생성되는 대로 보입니다.
   나라를 고르면 "태국의 운전"처럼 바뀐 주제 카드를 눌러 바로 물어볼 수 있고, 대화 중에는 입력창 위에 같은 나라의 주제 버튼이 나옵니다.
 - 답변 안의 `[1]` 표시는 그 문서의 GOV.UK 소제목 페이지로 가는 인용 칩이 되고, 실제로 인용한 문서만 답변 아래에 나옵니다.
 - 외교부 데이터로 답한 경우 "대한민국 외교부 기준" 배지가, FCDO 문서로 답한 경우 "영국 외교부(FCDO) 권고 기준" 배지가 붙습니다.
 - 보류(노란 카드), 되묻기(파란 카드), 오류(빨간 카드, 다시 시도 버튼)는 일반 답변과 다른 안내 카드로 보입니다.
-- 대화 기록은 브라우저 탭 안(sessionStorage)에만 두고, 질문할 때마다 최근 6턴을 함께 보냅니다. 서버 DB에는 저장하지 않습니다.
+- 대화 기록은 브라우저 탭 안(sessionStorage)에만 두고, 질문할 때마다 최근 6턴을 함께 보냅니다.
+  서버 DB에는 질문과 답변이 한 건씩 로그로 남습니다(아래 "질문 로그와 👍/👎").
 - 서버 주소를 바꾸려면 `frontend/.env`에 `VITE_API_BASE`를 적습니다(`frontend/.env.example` 참고).
 
 ### 스트림 이벤트 (`POST /travel/chat/stream`)
@@ -63,7 +65,7 @@ cd frontend && npm install && npm run dev   # 웹 화면: http://localhost:5173 
 | `delta` | `content` | 답변 글 조각. 외교부 답변은 한 번에 옴 |
 | `clarify` | `message` | 어느 나라인지 몰라서 되물을 때 |
 | `abstain` | `message` | 근거가 없어 보류할 때. 이미 보낸 `delta`가 있어도 화면은 이 안내로 바꿈 |
-| `done` | `outcome`, `source`, `citations`, `license` | 정상 종료 |
+| `done` | `outcome`, `source`, `citations`, `license`, `log_id`(로그를 저장했을 때) | 정상 종료 |
 | `error` | `message`, `kind`(timeout/server) | 실패. 내부 오류 내용은 서버 로그에만 남김 |
 
 스트리밍에서는 구조화 출력(answerable, citations)을 쓸 수 없습니다. 그래서 스트리밍용 프롬프트에
@@ -100,6 +102,43 @@ cd frontend && npm install && npm run dev   # 웹 화면: http://localhost:5173 
 
 FCDO 답변의 첫 응답 시간은 대부분 첫 글자 전에 하는 일(질문 이해 LLM 1회 + 임베딩 + 검색)에서 나옵니다.
 서버를 켠 뒤 첫 질문은 문서와 BM25 색인을 처음 읽느라 몇 초 더 걸립니다.
+
+## 질문 로그와 👍/👎 (2026-12-15)
+
+실제로 들어온 질문에서 실패를 찾아 평가셋에 더하기 위한 기능입니다. LLM을 추가로 부르지 않습니다.
+로그인, 대시보드, 관리자 화면, 자동 재학습은 만들지 않았습니다.
+
+**1. 저장**: `/travel/chat/stream`과 `/travel/chat`으로 들어온 질문마다 `travel_qa_log` 테이블에 한 줄씩 남습니다.
+테이블은 서버를 켤 때 자동으로 만들어집니다. 평가 스크립트(`evaluate_travel.py`)의 질문은 남지 않습니다.
+
+| 컬럼 | 내용 |
+|---|---|
+| `question`, `answer`, `created_at` | 질문, 사용자가 본 답변, 시각 |
+| `countries` | 나라 slug 목록 |
+| `source`, `sources` | 근거 종류(fcdo/mofa), 검색된 문서의 소제목·URL과 실제 인용 여부 |
+| `outcome` | `answer`(답함) / `abstain`(보류) / `clarify`(나라 되묻기) / `error`(오류) / `stopped`(사용자가 중지) |
+| `input_type` | `typed`(직접 입력) / `suggested`(추천 질문 클릭). 추천 질문만 눌러서 생긴 기록과 진짜 수요를 구분 |
+| `rating`, `reason`, `comment` | 👍/👎, 👎의 이유(틀림 / 답 안 함 / 부족함), 직접 적은 의견 |
+
+- 로그 저장에 실패해도 답변은 그대로 나가고, 그 답변에는 👍/👎만 보이지 않습니다.
+- 로그인이 없으므로 로그 번호는 추측할 수 없는 UUID를 씁니다. 번호를 받은 화면만 그 답변을 평가할 수 있습니다.
+
+**2. 👍/👎** (`POST /travel/feedback`): 답변·보류·되묻기 아래에 버튼이 나오고, 누르는 즉시 저장됩니다.
+👎를 누르면 이유 버튼과 입력칸이 나옵니다(선택). 다시 누르면 마지막 평가로 바뀝니다.
+
+**3. 모아보기** (`python review_feedback.py`): 👎를 받은 질문 전부와, 보류된 질문 중 직접 입력한 것을
+`travel_eval_cases.py` 형식으로 출력합니다. 답변·이유·인용 문서는 주석으로 붙습니다.
+
+```python
+    # 2026-12-15 · 직접 입력 · 보류 · 👎 답 안 함
+    # 의견: 요금이 궁금했어요
+    # 답변: 참고한 공식 여행 안내에는 이 주제에 대해 따로 적힌 주의사항이 없어요. …
+    # 참고: 문서에 정말 없는 내용이면 보류가 정답이므로 ABSTAIN_CASES에 넣으세요.
+    ("일본 지하철 기본요금 얼마야?", {"japan": []}),
+```
+
+정답 키워드(`[]`)는 비워 둡니다. 틀린 답의 정답은 로그에 없으므로 사람이 문서를 보고 채워야 합니다.
+같은 질문은 한 번만 나오고, 이미 평가셋에 있는 질문·외교부 질문·앞 대화에서 나라를 이어받은 질문은 주석으로 알려 줍니다.
 
 ## 외교부 공공데이터 연동 (2026-12-12)
 
