@@ -222,8 +222,7 @@ def test_stream_abstains_when_model_marks_no_answer():
 
     # 표시 단어는 화면으로 나가지 않고 보류 안내로 바뀝니다.
     assert [name for name, _ in events] == ["search", "sources", "abstain", "done"]
-    # 나라는 찾았지만 내용이 없을 때는 "찾지 못했다"고만 말합니다(허용된다는 뜻이 아님).
-    assert events[2][1]["message"] == generation.NOT_FOUND.format(names="Singapore")
+    assert events[2][1]["message"] == generation.not_found_message([])
 
 
 def test_stream_clarify_when_country_missing():
@@ -333,3 +332,9 @@ def test_missing_topics_flags_what_documents_do_not_cover():
     # '기술', '예술'의 술은 술 질문이 아닙니다.
     assert missing_topics("일본 예술 공연 볼 때 주의할 점은?", tobacco_only) == []
     assert "전자담배" in notices_for(question, [VAPE])[-1]
+
+
+def test_not_found_message_does_not_contradict_risk_notice():
+    assert generation.LIKELY_FINE in generation.not_found_message([])
+    # 전자담배처럼 처벌 위험 안내가 함께 나가면 "문제 없을 가능성이 높다"고 말하지 않습니다.
+    assert generation.LIKELY_FINE not in generation.not_found_message(["처벌 안내"])

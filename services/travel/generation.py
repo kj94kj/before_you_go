@@ -19,10 +19,9 @@ LICENSE_NOTICE = (
 )
 
 NO_ANSWER = "제공된 여행 권고 문서에서 답변을 확인할 수 없습니다."
-NOT_FOUND = (
-    "영국 FCDO 여행 권고({names})에서 이 내용을 찾지 못했습니다. "
-    "찾지 못했다고 해서 규정이 없거나 허용된다는 뜻은 아닙니다."
-)
+NOT_FOUND = "참고한 공식 여행 안내에는 이 주제에 대해 따로 적힌 주의사항이 없어요."
+LIKELY_FINE = "특별히 문제 되는 규정은 없을 가능성이 높아요."
+MORE_INFO = f"더 알아보고 싶다면 외교부 해외안전여행({mofa.SOURCE_URL})에서 한 번 더 확인할 수 있어요."
 UNKNOWN_COUNTRY = "여행 권고 문서에서 찾을 수 없는 나라입니다: {names}"
 COUNTRY_UNVERIFIED = (
     "어느 나라 이야기인지 확인하지 못했습니다. "
@@ -259,17 +258,14 @@ def cited_numbers(text: str, count: int) -> list[int]:
     return numbers
 
 
-def not_found_message(documents) -> str:
+def not_found_message(notices) -> str:
     """나라는 찾았고 그 나라 문서도 검색했지만 답이 없을 때의 안내.
 
-    문서에 정말 없는지, 검색이 놓쳤는지는 알 수 없으므로 "규정이 없다"고 말하지 않습니다.
+    전자담배·마약·상비약처럼 처벌 위험을 알리는 고정 안내(notices)가 함께 나갈 때는
+    "문제 되는 규정은 없을 가능성이 높아요"가 그 안내와 어긋나므로 뺍니다.
     """
-    countries = []
-    for doc in documents:
-        name = doc.metadata["country"].removesuffix(" travel advice")
-        if name not in countries:
-            countries.append(name)
-    return NOT_FOUND.format(names=", ".join(countries))
+    sentences = [NOT_FOUND, MORE_INFO] if notices else [NOT_FOUND, LIKELY_FINE, MORE_INFO]
+    return " ".join(sentences)
 
 
 def held_back(text: str) -> int:
@@ -351,7 +347,7 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
 
     if NO_ANSWER_MARK in answer or not answer.strip() or refused:
         # 이미 일부를 보냈더라도 화면은 abstain 안내로 바꿔 보여 줍니다.
-        yield {"event": "abstain", "data": {"message": not_found_message(documents)}}
+        yield {"event": "abstain", "data": {"message": not_found_message(search_info.get("notices"))}}
         yield done("abstain")
         return
 
