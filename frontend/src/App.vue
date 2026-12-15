@@ -3,14 +3,6 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ChatError, fetchGuide, streamChat } from './api.js'
 import ChatMessage from './components/ChatMessage.vue'
 
-const EXAMPLES = [
-  '일본에 감기약 가져가도 돼?',
-  '싱가포르에서 껌 씹으면 벌금이야?',
-  '태국에서 전자담배 피워도 돼?',
-  '두바이에서 술 마셔도 돼?',
-  '일본에 무비자로 며칠 있을 수 있어?',
-]
-
 // 서버는 최근 6턴만 쓰므로 그만큼만 보냅니다.
 const HISTORY_TURNS = 6
 const STORAGE_KEY = 'before-you-go:messages'
@@ -27,8 +19,7 @@ let nextId = messages.value.reduce((max, m) => Math.max(max, m.id), 0) + 1
 // 추천 질문 가이드: 주제 8개와 질문 문구는 서버(GET /travel/guide)에서 받습니다.
 const guide = ref(null)
 const guideCountry = ref('') // 첫 화면에서 고르거나 적은 나라
-const needCountry = ref(false)
-const countryEl = ref(null)
+const guideTopic = ref(null) // 첫 화면에서 고른 주제
 
 onMounted(async () => {
   guide.value = await fetchGuide()
@@ -43,20 +34,32 @@ const activeCountry = computed(() => {
   return guideCountry.value.trim()
 })
 
+// 첫 화면에서는 나라와 주제를 어느 쪽부터 골라도 됩니다.
+// 하나만 고르면 기다리고, 둘 다 정해지면 질문을 보냅니다. 고른 것을 다시 누르면 취소됩니다.
 function pickCountry(name) {
-  guideCountry.value = name
-  needCountry.value = false
+  guideCountry.value = guideCountry.value.trim() === name ? '' : name
+  sendIfReady()
 }
 
-function askTopic(topic) {
-  const country = activeCountry.value
-  if (!country) {
-    // 나라를 모르면 보내지 않고 나라부터 적게 합니다.
-    needCountry.value = true
-    countryEl.value?.focus()
-    return
-  }
-  needCountry.value = false
+function pickTopic(topic) {
+  guideTopic.value = guideTopic.value?.id === topic.id ? null : topic
+  sendIfReady()
+}
+
+function sendIfReady() {
+  const country = guideCountry.value.trim()
+  if (!country || !guideTopic.value) return
+  const topic = guideTopic.value
+  guideTopic.value = null
+  askTopic(topic, country)
+}
+
+// 나라를 직접 적을 때는 글자마다 보내지 않고 Enter나 "질문하기"를 기다립니다.
+function onCountryEnter(event) {
+  if (!event.isComposing) sendIfReady()
+}
+
+function askTopic(topic, country) {
   send(topic.question.replace('{country}', country))
 }
 
@@ -203,6 +206,8 @@ function reset() {
   stop()
   messages.value = []
   draft.value = ''
+  guideCountry.value = ''
+  guideTopic.value = null
   inputEl.value?.focus()
 }
 
@@ -238,45 +243,44 @@ function onKeydown(event) {
             <label for="guide-country">나라</label>
             <input
               id="guide-country"
-              ref="countryEl"
               v-model="guideCountry"
               type="text"
               placeholder="예: 태국"
               autocomplete="off"
-              @input="needCountry = false"
-              @keydown.enter.prevent
+              @keydown.enter.prevent="onCountryEnter"
             />
+            <button v-if="guideTopic && guideCountry.trim()" class="chip ask" type="button" @click="sendIfReady">
+              질문하기
+            </button>
             <button
               v-for="name in guide.countries"
               :key="name"
               class="chip"
               :class="{ active: guideCountry.trim() === name }"
+              :aria-pressed="guideCountry.trim() === name"
               type="button"
               @click="pickCountry(name)"
             >
               {{ name }}
             </button>
           </div>
-          <p class="guide-hint" :class="{ warn: needCountry }" role="status">
-            <template v-if="activeCountry">주제를 누르면 {{ activeCountry }}에 대한 질문을 바로 보냅니다.</template>
-            <template v-else>
-              먼저 나라를 고르거나 적어 주세요. 직접 물을 때는 "태국의 운전 규정"처럼 나라 이름과 주제를 함께 적으면 됩니다.
+          <p class="guide-hint" :class="{ waiting: guideTopic || guideCountry.trim() }" role="status">
+            <template v-if="guideTopic && guideCountry.trim()">
+              Enter나 질문하기를 누르면 {{ guideCountry.trim() }}의 {{ guideTopic.title }} 질문을 보냅니다.
             </template>
+            <template v-else-if="guideTopic">'{{ guideTopic.title }}' 다음으로 나라를 고르거나 적어 주세요.</template>
+            <template v-else-if="guideCountry.trim()">
+              '{{ guideCountry.trim() }}' 다음으로 아래에서 궁금한 주제를 골라 주세요.
+            </template>
+            <template v-else>나라와 질문을 골라 주시거나, 아래 입력창에 직접 질문하세요. 어느 쪽을 먼저 골라도 됩니다.</template>
           </p>
           <div class="topics">
-            <button v-for="topic in guide.topics" :key="topic.id" class="topic" type="button" @click="askTopic(topic)">
-              <strong>{{ activeCountry ? `${activeCountry}의 ${topic.title}` : topic.title }}</strong>
+            <button v-for="topic in guide.topics" :key="topic.id" class="topic" :class="{ active: guideTopic?.id === topic.id }" :aria-pressed="guideTopic?.id === topic.id" type="button" @click="pickTopic(topic)">
+              <strong>{{ guideCountry.trim() ? `${guideCountry.trim()}의 ${topic.title}` : topic.title }}</strong>
               <span>{{ topic.keywords.join(' · ') }}</span>
             </button>
           </div>
         </section>
-
-        <h3 class="examples-title">이렇게 물어볼 수도 있어요</h3>
-        <div class="examples">
-          <button v-for="example in EXAMPLES" :key="example" type="button" @click="send(example)">
-            {{ example }}
-          </button>
-        </div>
       </section>
 
       <ChatMessage
@@ -297,7 +301,7 @@ function onKeydown(event) {
           class="chip"
           type="button"
           :title="topic.keywords.join(' · ')"
-          @click="askTopic(topic)"
+          @click="askTopic(topic, activeCountry)"
         >
           {{ topic.title }}
         </button>
