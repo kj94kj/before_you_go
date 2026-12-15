@@ -64,6 +64,12 @@ answer_prompt = ChatPromptTemplate.from_messages([
         "'자국 운전면허증'처럼 풀어 쓰고, 영국 안에서만 해당하는 절차는 옮기지 마세요.\n"
         "- 비자·입국 요건과 운전면허 요건은 영국 국민 기준으로 쓰인 내용이므로, "
         "그 부분을 답할 때는 '영국 국민 기준'이라고 밝히고 한국 국민은 다를 수 있다고 알려 주세요.\n"
+        "- 예절·문화·주의할 점처럼 폭넓게 물으면 참고 문서에 있는 현지 법과 문화 차이 항목을 정리해 답하세요.\n"
+        "- 질문이 '한국과 비교해서'처럼 참고 문서에 없는 나라와의 비교를 요구해도 보류하지 마세요. "
+        "문서에 있는 나라의 현지 법과 문화 차이를 평소처럼 인용 번호와 함께 정리해 답하고 "
+        "(문서에 없는 그 나라에 대해서는 아무것도 쓰지 않기), 맨 끝에 "
+        "'한국과의 비교는 이 문서에서 확인할 수 없습니다.' 한 문장만 덧붙이세요. "
+        "이 경우 answerable은 true입니다.\n"
         "- 참고 문서에 근거가 없으면 확인할 수 없다고 답하고 answerable을 false로 하세요.\n"
         "- 인용 번호는 참고 문서의 [문서 N] 번호를 사용하세요.\n\n"
         "이전 대화:\n{history}\n\n"
@@ -173,12 +179,12 @@ async def prepare(question, history, country, mode, top_k):
         direct = mofa.answer(topics, country_slugs, question)
 
     documents = [] if refusal or direct else await asyncio.to_thread(
-        retrieve, plan.english_query, country_slugs, mode, top_k
+        retrieve, plan.query, country_slugs, mode, top_k
     )
 
     search_info = {
         "countries": country_slugs,
-        "english_query": plan.english_query,
+        "english_query": plan.query,
         "unmatched_countries": unmatched,
         "unverified_countries": unverified,
         "inherited_country": inherited,

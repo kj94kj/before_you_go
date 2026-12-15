@@ -25,6 +25,21 @@ class SearchPlan(BaseModel):
     countries: list[str] = Field(
         description="질문이 가리키는 나라의 영어 이름(GOV.UK 표기). 특정 나라가 없으면 빈 목록"
     )
+    specific_topic: str = Field(
+        description=(
+            "질문이 묻는 구체적인 행동·물건·주제를 영어 한두 단어로 "
+            "(예: alcohol, vaping, kissing, dress code, driving, trekking, crime, medicine, visa). "
+            "예절·매너·문화·금기·하면 안 되는 행동·특이한 점처럼 나라 전반을 물어서 "
+            "구체적인 주제가 없으면 빈 문자열"
+        )
+    )
+    culture_overview: bool = Field(
+        description=(
+            "specific_topic이 비어 있고, 그 나라의 예절·매너·문화·관습·금기·하면 안 되는 행동·"
+            "특이한 점을 통째로 물을 때만 true (예: '일본 예절 주의할 게 있어?', "
+            "'태국에서 금기시되는 행동은?', '한국과 비교해서 일본의 특이한 점?'). 그 밖에는 false"
+        )
+    )
     english_query: str = Field(
         description="영어 여행 권고 문서를 검색할 영어 키워드 문장"
     )
@@ -38,6 +53,18 @@ class SearchPlan(BaseModel):
         )
     )
 
+    @property
+    def query(self) -> str:
+        """실제 검색에 쓰는 검색어. 예절·문화 질문은 문서의 소제목 표현에 맞춥니다."""
+        if self.culture_overview and not self.specific_topic.strip():
+            return CULTURE_QUERY
+        if OFF_VOCABULARY.search(self.english_query):
+            # LLM 판정이 빗나가도 검색어에 문서에 없는 말이 남아 있으면 문서 표현으로 바꿉니다.
+            # 이때 customs 는 "관습"이라는 뜻으로 쓴 것이라 함께 뺍니다 (문서에서는 세관).
+            rest = re.sub(r"\bcustoms\b", " ", OFF_VOCABULARY.sub(" ", self.english_query), flags=re.IGNORECASE)
+            return " ".join(rest.split() + [CULTURE_QUERY])
+        return self.english_query
+
 
 plan_prompt = ChatPromptTemplate.from_messages([
     (
@@ -49,10 +76,27 @@ plan_prompt = ChatPromptTemplate.from_messages([
         "2) 영어 문서 검색용 영어 검색어를 쓰세요. 문서에 나올 법한 표현을 넣으세요 "
         "(예: 운전 → driving road travel driving licence international driving permit, "
         "전자담배 → vapes e-cigarettes ban, 껌 → chewing gum).\n"
+        "3) 예절·매너·문화·금기·하면 안 되는 행동·특이한 점을 전반적으로 묻는 질문이면 "
+        "culture_overview를 true로 하세요. 이 문서에서 customs는 세관(Customs rules)을 뜻하니 "
+        "세관을 묻는 질문에만 쓰세요.\n"
+        "4) '한국과 비교해서 일본은?'처럼 한국이 비교 기준으로만 나오면 "
+        "묻는 대상인 나라만 적고, 검색어에도 비교 표현(compared to, differences from)을 넣지 마세요.\n"
         "이전 대화는 생략된 나라·주제를 채우는 데만 쓰세요."
     ),
     ("human", "이전 대화:\n{history}\n\n현재 질문:\n{question}"),
 ])
+
+# "예절", "매너", "금기"를 그대로 옮긴 etiquette, manners, taboo 는 FCDO 문서에 없고,
+# customs 는 세관(Customs rules) 청크를 끌어옵니다. 그래서 폭넓은 문화 질문은
+# LLM이 뜻만 판정하고(culture_overview), 검색어는 문서의 소제목 표현으로 고정합니다.
+# LLM이 "술 마셔도 돼?" 같은 질문까지 문화 질문으로 볼 때가 있어서,
+# 구체적인 주제(specific_topic)를 먼저 적게 하고 그것이 비어 있을 때만 바꿉니다.
+# FCDO 문서(226개국, 약 1.2만 청크)에 etiquette, manners 는 한 번도 나오지 않고 taboo 는 3번뿐입니다.
+OFF_VOCABULARY = re.compile(r"\b(etiquette|manners?|taboos?)\b", re.IGNORECASE)
+CULTURE_QUERY = (
+    "laws and cultural differences public behaviour illegal offence "
+    "dress respect local traditions"
+)
 
 plan_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 plan_chain = plan_prompt | plan_llm.with_structured_output(SearchPlan, method="json_schema")

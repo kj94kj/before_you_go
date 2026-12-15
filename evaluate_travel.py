@@ -150,13 +150,13 @@ def evaluate(plans, mode, k=5):
         slugs = resolve_country_slugs(plan.countries)
         country_ok += set(slugs) == set(expected)
 
-        documents = retrieve(plan.english_query, slugs, mode, k)
+        documents = retrieve(plan.query, slugs, mode, k)
         rank = find_rank(documents, expected)
         if rank:
             hits += 1
             rr_sum += 1 / rank
 
-        print(f"{mode:7} | 순위={rank} | 나라={slugs} | {question} → {plan.english_query}")
+        print(f"{mode:7} | 순위={rank} | 나라={slugs} | {question} → {plan.query}")
 
     n = len(GOLD_CASES) or 1
     print(

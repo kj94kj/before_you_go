@@ -28,10 +28,10 @@ def countries():
 async def search(request: TravelRequest):
     plan = await make_plan(request.question)
     slugs = [request.country] if request.country else resolve_country_slugs(plan.countries)
-    documents = retrieve(plan.english_query, slugs, request.mode, request.top_k)
+    documents = retrieve(plan.query, slugs, request.mode, request.top_k)
     return {
         "countries": slugs,
-        "english_query": plan.english_query,
+        "english_query": plan.query,
         "documents": generation.make_sources(documents),
     }
 
