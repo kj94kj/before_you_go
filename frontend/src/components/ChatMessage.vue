@@ -55,7 +55,7 @@ const showFooter = computed(
   () => props.message.status === 'done' && props.message.kind === 'answer',
 )
 
-// 한국 법·한국 약처럼 문서에 없는 부분의 고정 안내. 답변과 보류 모두 아래에 따로 보여 줍니다.
+// 한국 법처럼 문서에 없는 부분의 고정 안내. 답변과 보류 모두 아래에 따로 보여 줍니다.
 const LINK = /(https?:\/\/[^\s)]+)/
 const notices = computed(() => {
   const done = props.message.status === 'done' && ['answer', 'abstain'].includes(props.message.kind)
@@ -64,6 +64,9 @@ const notices = computed(() => {
     text.split(LINK).map((value, index) => ({ type: index % 2 ? 'link' : 'text', value })),
   )
 })
+
+// 성분 안내에 나오는 이 이름에 링크를 겁니다.
+const MOFA_NAME = '외교부 해외안전여행'
 
 function sourceLabel(source) {
   return `${source.country} · ${source.section}`
@@ -80,6 +83,15 @@ function seconds(ms) {
   </div>
 
   <div v-else class="row assistant">
+    <!-- 무엇을 확인했는지 답변보다 먼저 밝힙니다. -->
+    <div v-if="message.ingredients?.length" class="checked-note">
+      <p v-for="note in message.ingredients" :key="note">
+        <template v-for="(part, index) in note.split(MOFA_NAME)" :key="index">
+          <a v-if="index" href="https://www.0404.go.kr" target="_blank" rel="noopener noreferrer">{{ MOFA_NAME }}</a>{{ part }}
+        </template>
+      </p>
+    </div>
+
     <!-- 보류 · 되묻기 · 오류는 일반 답변과 다른 안내 카드로 보여 줍니다. -->
     <div v-if="isNotice" class="notice" :class="message.kind" role="status">
       <strong>{{ message.stopped ? '중지됨' : NOTICE_TITLES[message.kind] }}</strong>
@@ -149,7 +161,7 @@ function seconds(ms) {
     </div>
 
     <aside v-for="(notice, index) in notices" :key="index" class="korea-note">
-      <strong>한국 국민이 따로 확인할 점</strong>
+      <strong>함께 확인할 점</strong>
       <p>
         <template v-for="(part, partIndex) in notice" :key="partIndex">
           <a v-if="part.type === 'link'" :href="part.value" target="_blank" rel="noopener noreferrer">{{ part.value }}</a>

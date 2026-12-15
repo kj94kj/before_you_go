@@ -619,6 +619,23 @@ a {
   margin: 2px 0 0;
 }
 
+.checked-note {
+  max-width: min(88%, 620px);
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 0.9rem;
+}
+
+.checked-note p {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.checked-note p + p {
+  margin-top: 6px;
+}
+
 .chip.ask {
   border-color: var(--accent);
   background: var(--accent);

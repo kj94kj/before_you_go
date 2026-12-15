@@ -10,6 +10,7 @@ from schemas.rag import RagAnswer, RagTurn
 from services.travel import mofa
 from services.travel.country_names import display_name, named_in
 from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
+from services.travel.ingredients import ingredient_notes
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
 
 
@@ -62,6 +63,8 @@ answer_prompt = ChatPromptTemplate.from_messages([
         "- 문서에 없는 조언, 결론, 일반 상식을 덧붙이지 마세요.\n"
         "- 사용자는 한국인입니다. 문서의 'UK driving licence'처럼 영국에 한정된 표현은 "
         "'자국 운전면허증'처럼 풀어 쓰고, 영국 안에서만 해당하는 절차는 옮기지 마세요.\n"
+        "- 처방전, 서류, 약 포장처럼 누구나 똑같이 챙기는 준비물과 절차는 '영국'이나 '자국'을 붙이지 말고 "
+        "일반 표현으로 쓰세요. 'UK prescription'은 '영문 처방전', 'medicines prescribed or bought in the UK'는 '처방받거나 구매한 약'이라고 쓰세요.\n"
         "- 비자·입국 요건과 운전면허 요건은 영국 국민 기준으로 쓰인 내용이므로, "
         "그 부분을 답할 때는 '영국 국민 기준'이라고 밝히고 한국 국민은 다를 수 있다고 알려 주세요.\n"
         "- 예절·문화·주의할 점처럼 폭넓게 물으면 참고 문서에 있는 현지 법과 문화 차이 항목을 정리해 답하세요.\n"
@@ -109,10 +112,32 @@ def format_history(history: list[RagTurn]) -> str:
     )
 
 
+# 영국에서 면허를 받은 사람에게만 맞는 문장. 여러 나라 문서에 같은 문장이 반복되는데, 답변 LLM이 그대로 옮기면
+# "국제운전면허증은 영국 외에서 구매할 수 없다"처럼 틀린 안내가 됩니다. 프롬프트로 막는 대신 LLM에 넘기기 전에
+# 정해진 문장만 빼거나 바꿉니다. 저장된 문서와 검색, 화면의 출처는 그대로입니다.
+UK_ONLY_SENTENCES = [
+    (re.compile(r"You\s+(?:cannot|will\s+not\s+be\s+able\s+to)\s+(?:buy|get)\s+an\s+IDP\s+outside\s+the\s+UK\s*,?\s*"
+                r"so\s+get\s+one\s+before\s+you\s+travel\s*\."),
+     "Get an IDP before you travel."),
+    (re.compile(r",\s*as\s+it\s+cannot\s+be\s+purchased\s+outside\s+the\s+UK"), ""),
+    # 영국의 옛 종이 면허증을 카드 면허증으로 바꾸라는 안내
+    (re.compile(r"If\s+you\s+still\s+have\s+a\s+paper\s+driving\s+licence\s*,[^.]*\."), ""),
+    # 영국에 등록된 차에 붙이는 UK 스티커
+    (re.compile(r"(?:If\s+you\s+bring\s+your\s+own\s+car,\s+check\s+if\s+you|Check\s+if\s+you|You\s+may)"
+                r"\s+need\s+a\s+UK\s+sticker[^.]*\."), ""),
+]
+
+
+def drop_uk_only(text: str) -> str:
+    for pattern, replacement in UK_ONLY_SENTENCES:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def format_documents(documents) -> str:
     return "\n\n".join(
         f"[문서 {i}] {doc.metadata['country']} / {doc.metadata['section']} "
-        f"(업데이트: {doc.metadata.get('updated_at', '')[:10]})\n{doc.page_content}"
+        f"(업데이트: {doc.metadata.get('updated_at', '')[:10]})\n{drop_uk_only(doc.page_content)}"
         for i, doc in enumerate(documents, start=1)
     )
 
@@ -197,8 +222,10 @@ async def prepare(question, history, country, mode, top_k):
         "countries": country_slugs,
         # 화면의 추천 질문("태국의 운전 규정")에 쓰는 한국어 나라 이름입니다.
         "country_labels": [display_name(slug) for slug in country_slugs],
-        # 한국 법·한국 약처럼 FCDO 문서에 없는 부분의 고정 안내. 나라를 알 때만 붙입니다.
+        # 한국 법처럼 FCDO 문서에 없는 부분의 고정 안내. 나라를 알 때만 붙입니다.
         "notices": notices_for(question, missing) if country_slugs else [],
+        # 상비약 질문이면 이 나라 문서에 이름이 적힌 약 성분. 화면은 답변보다 먼저 보여 줍니다.
+        "ingredients": [] if direct else ingredient_notes(question, country_slugs),
         "missing_topics": missing,
         "english_query": plan.query,
         "unmatched_countries": unmatched,
@@ -261,7 +288,7 @@ def cited_numbers(text: str, count: int) -> list[int]:
 def not_found_message(notices) -> str:
     """나라는 찾았고 그 나라 문서도 검색했지만 답이 없을 때의 안내.
 
-    전자담배·마약·상비약처럼 처벌 위험을 알리는 고정 안내(notices)가 함께 나갈 때는
+    전자담배·마약의 고정 안내(notices)나 상비약 성분 안내(ingredients)가 함께 나갈 때는
     "문제 되는 규정은 없을 가능성이 높아요"가 그 안내와 어긋나므로 뺍니다.
     """
     sentences = [NOT_FOUND, MORE_INFO] if notices else [NOT_FOUND, LIKELY_FINE, MORE_INFO]
@@ -347,7 +374,9 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
 
     if NO_ANSWER_MARK in answer or not answer.strip() or refused:
         # 이미 일부를 보냈더라도 화면은 abstain 안내로 바꿔 보여 줍니다.
-        yield {"event": "abstain", "data": {"message": not_found_message(search_info.get("notices"))}}
+        yield {"event": "abstain", "data": {"message": not_found_message(
+            search_info.get("notices") or search_info.get("ingredients")
+        )}}
         yield done("abstain")
         return
 

@@ -296,15 +296,29 @@ def test_guide_lists_eight_topics_with_country_slot():
     assert all("{country}" in topic["question"] for topic in topics)
 
 
-def test_notices_cover_korean_law_and_medicine_only():
+def test_notices_cover_korean_law_only():
     from services.travel.guide import notices_for, question_for
 
     assert "한국 법" in notices_for(question_for("drugs", "태국"))[0]
-    assert "성분" in notices_for(question_for("medicine", "일본"))[0]
-    assert "성분" in notices_for("일본에 감기약 가져가도 돼?")[0]
-    # '약'이 들어간 다른 말에는 붙지 않습니다.
-    assert notices_for("일본 식당 예약은 어떻게 해?") == []
-    assert notices_for(question_for("driving", "일본")) == []
+    # 상비약은 답변 위의 성분 안내(ingredients.py)로만 알립니다. 아래 카드가 그 안내와 어긋난 적이 있습니다.
+    assert notices_for(question_for("medicine", "태국")) == []
+    assert notices_for(question_for("manners", "일본")) == []
+    # 면허 인정 여부는 발급한 나라에 따라 달라서 운전 질문에도 안내를 붙입니다.
+    assert "면허를 발급한 나라" in notices_for(question_for("driving", "일본"))[0]
+    assert notices_for("브라질에서 음주운전하면 처벌이 어떻게 돼?") == []
+
+
+def test_uk_only_licence_sentences_do_not_reach_llm():
+    text = (
+        "You cannot buy an\nIDP\noutside the UK, so get one before you travel. You can use an IDP for one year.\n"
+        "If you still have a paper driving licence, you may need to update it to a\nphotocard licence\n. "
+        "Check if you need a\nUK sticker to drive your car outside the UK\n. You must wear a seatbelt."
+    )
+    cleaned = generation.drop_uk_only(text)
+
+    assert "outside the UK" not in cleaned and "paper" not in cleaned and "sticker" not in cleaned
+    assert "Get an IDP before you travel." in cleaned
+    assert "You can use an IDP for one year." in cleaned and "You must wear a seatbelt." in cleaned
 
 
 def test_display_name_can_be_asked_again():
@@ -332,6 +346,44 @@ def test_missing_topics_flags_what_documents_do_not_cover():
     # '기술', '예술'의 술은 술 질문이 아닙니다.
     assert missing_topics("일본 예술 공연 볼 때 주의할 점은?", tobacco_only) == []
     assert "전자담배" in notices_for(question, [VAPE])[-1]
+
+
+def test_ingredient_notes_state_what_was_checked():
+    from services.travel.guide import question_for
+    from services.travel.ingredients import ingredient_notes
+
+    assert ingredient_notes("일본에 감기약 가져가도 돼?", ["japan"]) == [
+        "이 나라 안내에서 확인된 주의 성분: 슈도에페드린(코감기약·종합감기약), 코데인(기침약·진통제)\n"
+        "가져가는 약에 이 성분이 있는지 포장의 성분표를 확인해 보세요."
+    ]
+    assert ingredient_notes("태국에 감기약 가져가도 돼?", ["thailand"]) == [
+        "이 나라 안내에는 따로 적힌 주의 성분이 없어요. "
+        "더 알아보고 싶다면 외교부 해외안전여행에서 한 번 더 확인할 수 있어요."
+    ]
+    # 두 나라를 함께 물으면 어느 나라 이야기인지 앞에 붙습니다.
+    both = ingredient_notes("일본이랑 태국에 감기약 가져가도 돼?", ["japan", "thailand"])
+    assert len(both) == 2 and all(": 이 나라 안내" in note for note in both)
+
+    assert ingredient_notes("일본에 멀미약 챙겨가도 돼?", ["japan"])
+    assert ingredient_notes(question_for("driving", "일본"), ["japan"]) == []
+    assert ingredient_notes("일본 식당 예약은 어떻게 해?", ["japan"]) == []
+
+
+def test_ingredient_table_matches_documents():
+    from services.travel.ingredients import BY_COUNTRY, scan
+    from services.travel.parse import load_all_documents
+
+    documents = load_all_documents()
+    if not documents:
+        pytest.skip("FCDO 문서(data/travel_advice)가 없으면 건너뜁니다.")
+    assert scan(documents) == BY_COUNTRY
+
+
+def test_stream_abstain_does_not_contradict_ingredient_note():
+    info = {**search_info(), "ingredients": ["이 나라 안내에는 따로 적힌 주의 성분이 없어요."]}
+    events = stream_events(([DOCUMENT], "없음", info, generation.NO_ANSWER, None), ["NO_ANSWER"])
+
+    assert generation.LIKELY_FINE not in events[2][1]["message"]
 
 
 def test_not_found_message_does_not_contradict_risk_notice():

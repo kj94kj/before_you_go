@@ -124,7 +124,8 @@ async function send(text, inputType = 'typed') {
     kind: 'answer', // answer | abstain | clarify | error
     source: null, // fcdo | mofa
     countryLabels: [], // 답한 나라의 한국어 이름 (추천 질문에 씀)
-    notices: [], // 문서에 없는 부분의 고정 안내 (한국 법, 한국 약)
+    ingredients: [], // 상비약 질문일 때, 이 나라 안내에서 확인된 성분
+    notices: [], // 문서에 없는 부분의 고정 안내 (한국 법 등)
     sources: [],
     citations: [],
     license: '',
@@ -151,6 +152,7 @@ async function send(text, inputType = 'typed') {
           answer.source = data.source
           answer.countryLabels = data.country_labels || []
           answer.notices = data.notices || []
+          answer.ingredients = data.ingredients || []
         } else if (event === 'sources') {
           answer.sources = data
         } else if (event === 'delta') {
