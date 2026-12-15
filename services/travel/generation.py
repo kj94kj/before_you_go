@@ -8,7 +8,8 @@ from langsmith import traceable
 
 from schemas.rag import RagAnswer, RagTurn
 from services.travel import mofa
-from services.travel.country_names import named_in
+from services.travel.country_names import display_name, named_in
+from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
 
 
@@ -117,6 +118,15 @@ def format_documents(documents) -> str:
     )
 
 
+def format_context(documents, search_info) -> str:
+    """참고 문서 글. 질문이 묻는 주제가 문서에 없으면 그 사실을 끝에 적어 LLM이 지어내지 않게 합니다."""
+    context = format_documents(documents)
+    missing = search_info.get("missing_topics")
+    if missing:
+        context += "\n\n" + MISSING_NOTE.format(topics=", ".join(missing))
+    return context
+
+
 def make_sources(documents):
     return [
         {
@@ -182,8 +192,15 @@ async def prepare(question, history, country, mode, top_k):
         retrieve, plan.query, country_slugs, mode, top_k
     )
 
+    missing = missing_topics(question, documents) if documents else []
+
     search_info = {
         "countries": country_slugs,
+        # 화면의 추천 질문("태국의 운전 규정")에 쓰는 한국어 나라 이름입니다.
+        "country_labels": [display_name(slug) for slug in country_slugs],
+        # 한국 법·한국 약처럼 FCDO 문서에 없는 부분의 고정 안내. 나라를 알 때만 붙입니다.
+        "notices": notices_for(question, missing) if country_slugs else [],
+        "missing_topics": missing,
         "english_query": plan.query,
         "unmatched_countries": unmatched,
         "unverified_countries": unverified,
@@ -217,7 +234,7 @@ async def ask(question, history, country=None, mode="hybrid", top_k=5):
 
     result: RagAnswer = await structured_chain.ainvoke({
         "history": history_text,
-        "context": format_documents(documents),
+        "context": format_context(documents, search_info),
         "question": question,
     })
 
@@ -316,7 +333,7 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
     sent = 0
     async for chunk in text_chain.astream({
         "history": history_text,
-        "context": format_documents(documents),
+        "context": format_context(documents, search_info),
         "question": question,
     }):
         answer += chunk

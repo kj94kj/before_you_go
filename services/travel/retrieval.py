@@ -63,6 +63,8 @@ class SearchPlan(BaseModel):
             # 이때 customs 는 "관습"이라는 뜻으로 쓴 것이라 함께 뺍니다 (문서에서는 세관).
             rest = re.sub(r"\bcustoms\b", " ", OFF_VOCABULARY.sub(" ", self.english_query), flags=re.IGNORECASE)
             return " ".join(rest.split() + [CULTURE_QUERY])
+        if PHOTO_WORDS.search(self.english_query):
+            return f"{self.english_query} {PHOTO_QUERY}"
         return self.english_query
 
 
@@ -97,6 +99,12 @@ CULTURE_QUERY = (
     "laws and cultural differences public behaviour illegal offence "
     "dress respect local traditions"
 )
+
+# "사진 촬영 규정"은 photography regulations 로 옮겨지는데, FCDO 문서의 소제목은
+# "Taking photos in secure areas", "Using cameras and binoculars in secure areas"처럼 다르게 쓰여 있어
+# 아랍에미리트·라오스의 촬영 금지 청크를 놓쳤습니다. 문서 표현을 검색어 뒤에 붙입니다.
+PHOTO_WORDS = re.compile(r"\bphoto(s|graph\w*)?\b|\bfilming\b|\bcameras?\b", re.IGNORECASE)
+PHOTO_QUERY = "taking photos photographing cameras secure areas military sites government buildings airports"
 
 plan_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 plan_chain = plan_prompt | plan_llm.with_structured_output(SearchPlan, method="json_schema")

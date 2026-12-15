@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
 from schemas.travel import TravelRequest
-from services.travel import generation
+from services.travel import generation, guide
 from services.travel.parse import load_countries
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
 
@@ -22,6 +22,12 @@ def countries():
         {"slug": slug, "title": title}
         for slug, title in load_countries().items()
     ]
+
+
+@router.get("/guide")
+def guide_topics():
+    """화면의 추천 질문 가이드. 질문 문구의 {country} 자리에 나라 이름을 넣어 보냅니다."""
+    return {"topics": guide.TOPICS, "countries": guide.COUNTRIES}
 
 
 @router.post("/search")

@@ -1,6 +1,6 @@
 <script setup>
-import { nextTick, reactive, ref, watch } from 'vue'
-import { ChatError, streamChat } from './api.js'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { ChatError, fetchGuide, streamChat } from './api.js'
 import ChatMessage from './components/ChatMessage.vue'
 
 const EXAMPLES = [
@@ -23,6 +23,42 @@ const listEl = ref(null)
 const inputEl = ref(null)
 let abortController = null
 let nextId = messages.value.reduce((max, m) => Math.max(max, m.id), 0) + 1
+
+// 추천 질문 가이드: 주제 8개와 질문 문구는 서버(GET /travel/guide)에서 받습니다.
+const guide = ref(null)
+const guideCountry = ref('') // 첫 화면에서 고르거나 적은 나라
+const needCountry = ref(false)
+const countryEl = ref(null)
+
+onMounted(async () => {
+  guide.value = await fetchGuide()
+})
+
+// 대화 중에는 가장 최근에 답한 나라로 추천 질문을 만듭니다.
+const activeCountry = computed(() => {
+  for (let i = messages.value.length - 1; i >= 0; i--) {
+    const label = messages.value[i].countryLabels?.[0]
+    if (label) return label
+  }
+  return guideCountry.value.trim()
+})
+
+function pickCountry(name) {
+  guideCountry.value = name
+  needCountry.value = false
+}
+
+function askTopic(topic) {
+  const country = activeCountry.value
+  if (!country) {
+    // 나라를 모르면 보내지 않고 나라부터 적게 합니다.
+    needCountry.value = true
+    countryEl.value?.focus()
+    return
+  }
+  needCountry.value = false
+  send(topic.question.replace('{country}', country))
+}
 
 function loadMessages() {
   try {
@@ -82,6 +118,8 @@ async function send(text) {
     status: 'loading', // loading → streaming → done
     kind: 'answer', // answer | abstain | clarify | error
     source: null, // fcdo | mofa
+    countryLabels: [], // 답한 나라의 한국어 이름 (추천 질문에 씀)
+    notices: [], // 문서에 없는 부분의 고정 안내 (한국 법, 한국 약)
     sources: [],
     citations: [],
     license: '',
@@ -104,6 +142,8 @@ async function send(text) {
       (event, data) => {
         if (event === 'search') {
           answer.source = data.source
+          answer.countryLabels = data.country_labels || []
+          answer.notices = data.notices || []
         } else if (event === 'sources') {
           answer.sources = data
         } else if (event === 'delta') {
@@ -192,6 +232,46 @@ function onKeydown(event) {
           나라 이름과 함께 궁금한 점을 물어보세요. 영국 외교부(FCDO) 여행 권고를 근거로 답하고,
           비자·대사관·여행경보는 대한민국 외교부 자료로 답합니다.
         </p>
+        <section v-if="guide" class="guide" aria-labelledby="guide-title">
+          <h3 id="guide-title">여행자가 자주 문제 되는 8가지</h3>
+          <div class="guide-country">
+            <label for="guide-country">나라</label>
+            <input
+              id="guide-country"
+              ref="countryEl"
+              v-model="guideCountry"
+              type="text"
+              placeholder="예: 태국"
+              autocomplete="off"
+              @input="needCountry = false"
+              @keydown.enter.prevent
+            />
+            <button
+              v-for="name in guide.countries"
+              :key="name"
+              class="chip"
+              :class="{ active: guideCountry.trim() === name }"
+              type="button"
+              @click="pickCountry(name)"
+            >
+              {{ name }}
+            </button>
+          </div>
+          <p class="guide-hint" :class="{ warn: needCountry }" role="status">
+            <template v-if="activeCountry">주제를 누르면 {{ activeCountry }}에 대한 질문을 바로 보냅니다.</template>
+            <template v-else>
+              먼저 나라를 고르거나 적어 주세요. 직접 물을 때는 "태국의 운전 규정"처럼 나라 이름과 주제를 함께 적으면 됩니다.
+            </template>
+          </p>
+          <div class="topics">
+            <button v-for="topic in guide.topics" :key="topic.id" class="topic" type="button" @click="askTopic(topic)">
+              <strong>{{ activeCountry ? `${activeCountry}의 ${topic.title}` : topic.title }}</strong>
+              <span>{{ topic.keywords.join(' · ') }}</span>
+            </button>
+          </div>
+        </section>
+
+        <h3 class="examples-title">이렇게 물어볼 수도 있어요</h3>
         <div class="examples">
           <button v-for="example in EXAMPLES" :key="example" type="button" @click="send(example)">
             {{ example }}
@@ -209,6 +289,19 @@ function onKeydown(event) {
     </main>
 
     <footer class="composer">
+      <div v-if="guide && messages.length && activeCountry && !busy" class="followups">
+        <span class="followups-label">{{ activeCountry }} 더 물어보기</span>
+        <button
+          v-for="topic in guide.topics"
+          :key="topic.id"
+          class="chip"
+          type="button"
+          :title="topic.keywords.join(' · ')"
+          @click="askTopic(topic)"
+        >
+          {{ topic.title }}
+        </button>
+      </div>
       <form @submit.prevent="send()">
         <textarea
           ref="inputEl"

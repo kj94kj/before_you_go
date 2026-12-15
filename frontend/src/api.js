@@ -112,3 +112,13 @@ function parseBlock(block) {
     return null
   }
 }
+
+/** 추천 질문 가이드(주제 8개와 자주 가는 나라). 실패하면 null 을 돌려주고 화면은 가이드 없이 동작합니다. */
+export async function fetchGuide() {
+  try {
+    const response = await fetch(`${API_BASE}/travel/guide`)
+    return response.ok ? await response.json() : null
+  } catch {
+    return null
+  }
+}

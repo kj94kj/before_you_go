@@ -54,6 +54,16 @@ const showFooter = computed(
   () => props.message.status === 'done' && props.message.kind === 'answer',
 )
 
+// 한국 법·한국 약처럼 문서에 없는 부분의 고정 안내. 답변과 보류 모두 아래에 따로 보여 줍니다.
+const LINK = /(https?:\/\/[^\s)]+)/
+const notices = computed(() => {
+  const done = props.message.status === 'done' && ['answer', 'abstain'].includes(props.message.kind)
+  if (!done || props.message.stopped) return []
+  return (props.message.notices || []).map((text) =>
+    text.split(LINK).map((value, index) => ({ type: index % 2 ? 'link' : 'text', value })),
+  )
+})
+
 function sourceLabel(source) {
   return `${source.country} · ${source.section}`
 }
@@ -136,5 +146,15 @@ function seconds(ms) {
         </p>
       </template>
     </div>
+
+    <aside v-for="(notice, index) in notices" :key="index" class="korea-note">
+      <strong>한국 국민이 따로 확인할 점</strong>
+      <p>
+        <template v-for="(part, partIndex) in notice" :key="partIndex">
+          <a v-if="part.type === 'link'" :href="part.value" target="_blank" rel="noopener noreferrer">{{ part.value }}</a>
+          <template v-else>{{ part.value }}</template>
+        </template>
+      </p>
+    </aside>
   </div>
 </template>

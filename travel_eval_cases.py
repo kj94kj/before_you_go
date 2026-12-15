@@ -11,6 +11,7 @@ ABSTAIN_CASES: (질문, 나라 slug 또는 None, 보류 유형)
 키워드는 2026-12 기준 data/travel_advice/*.json, data/mofa/*.json 에서 확인한 표현입니다.
 문서를 다시 받으면 `python evaluate_travel.py --check` 로 키워드가 아직 있는지 확인하세요.
 """
+from services.travel.guide import question_for
 
 GOLD_CASES = [
     # ── 기존 12문항 ──────────────────────────────────────────────
@@ -89,6 +90,38 @@ GOLD_CASES = [
      {"saudi-arabia": ["bring alcohol into"], "maldives": ["only available on resort islands"]}),
     ("일본이랑 미국 구급차 번호가 각각 뭐야?",
      {"japan": ["ambulance: 119", "dial 119"], "usa": ["dial 911", "telephone: 911"]}),
+]
+
+# ── 추천 질문 가이드 (화면에서 누르면 그대로 전송되는 문구) ────────────
+# 8개 주제마다 3개 나라. 질문 문구는 services/travel/guide.py 에서 가져옵니다.
+GUIDE_CASES = [
+    ("vape", "태국", {"thailand": ["vape", "e-cigarette"]}),
+    ("vape", "라오스", {"laos": ["e-cigarettes (vapes)"]}),
+    ("vape", "호주", {"australia": ["vaping goods"]}),
+    ("medicine", "일본", {"japan": ["anti-stimulant"]}),
+    ("medicine", "아랍에미리트", {"united-arab-emirates": ["approval in advance"]}),
+    ("medicine", "베트남", {"vietnam": ["addictive"]}),
+    ("alcohol", "태국", {"thailand": ["between midnight and 11am"]}),
+    ("alcohol", "인도", {"india": ["legal drinking age"]}),
+    ("alcohol", "아랍에미리트", {"united-arab-emirates": ["alcohol laws and bans"]}),
+    ("drugs", "태국", {"thailand": ["cannabis use in thailand is restricted"]}),
+    ("drugs", "싱가포르", {"singapore": ["severe penalties for all drug offences"]}),
+    ("drugs", "대만", {"taiwan": ["including cannabis and ketamine"]}),
+    ("driving", "일본", {"japan": ["1949"]}),
+    ("driving", "베트남", {"vietnam": ["1968 version"]}),
+    ("driving", "호주", {"australia": ["photocard"]}),
+    ("photo", "아랍에미리트", {"united-arab-emirates": ["government buildings and military installations"]}),
+    ("photo", "이집트", {"egypt": ["drones"]}),
+    ("photo", "라오스", {"laos": ["military site"]}),
+    ("manners", "아랍에미리트", {"united-arab-emirates": ["dress modestly", "ramadan is a holy month"]}),
+    ("manners", "싱가포르", {"singapore": ["littering"]}),
+    ("manners", "캄보디아", {"cambodia": ["skirts or shorts above the knee"]}),
+    ("safety", "베트남", {"vietnam": ["pickpocketing", "scams"]}),
+    ("safety", "인도", {"india": ["confidence scams"]}),
+    ("safety", "싱가포르", {"singapore": ["online scams"]}),
+]
+GOLD_CASES += [
+    (question_for(topic, country), expected) for topic, country, expected in GUIDE_CASES
 ]
 
 # 예전에는 "영국 국민 기준 문서라 답할 수 없다"고 보류하던 질문입니다.

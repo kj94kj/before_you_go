@@ -129,6 +129,39 @@ def names_by_slug() -> dict[str, tuple[str, ...]]:
     return {slug: tuple(sorted(values, key=len, reverse=True)) for slug, values in names.items()}
 
 
+# 화면에 보여 줄 한국어 이름. 외교부 데이터의 정식 이름이 어색한 나라만 적습니다.
+DISPLAY_NAMES = {
+    "usa": "미국",
+    "turkey": "튀르키예",
+    "nepal": "네팔",
+    "kyrgyzstan": "키르기스스탄",
+    "venezuela": "베네수엘라",
+    "south-korea": "한국",
+}
+
+
+@lru_cache(maxsize=1)
+def display_names() -> dict[str, str]:
+    """{slug: 화면에 보여 줄 한국어 이름}. 이 이름으로 다시 질문해도 named_in 을 통과합니다."""
+    slug_by_iso2 = {iso2: slug for slug, iso2 in mofa.SLUG_TO_ISO2.items()}
+    names = {}
+    for topic in mofa.DATASETS:
+        for iso2, rows in mofa.load(topic)[1].items():
+            slug = slug_by_iso2.get(iso2)
+            if slug and rows[0].get("country_nm"):
+                names.setdefault(slug, rows[0]["country_nm"].strip())
+    # 외교부 데이터에 없는 지역은 ALIASES 의 첫 이름을 씁니다.
+    for slug, aliases in ALIASES.items():
+        names.setdefault(slug, aliases[0])
+    names.update(DISPLAY_NAMES)
+    return names
+
+
+def display_name(slug: str) -> str:
+    title = load_countries().get(slug, slug)
+    return display_names().get(slug) or title.removesuffix(" travel advice")
+
+
 @lru_cache(maxsize=1)
 def korean_names_ready() -> bool:
     """외교부 데이터를 아직 받지 않았으면 한국어 이름이 거의 없어서 확인을 건너뜁니다."""

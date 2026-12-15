@@ -502,3 +502,140 @@ a {
 .assistant-bubble {
   white-space: normal;
 }
+
+/* ── 추천 질문 가이드 ─────────────────────────────── */
+.guide {
+  margin: 0 0 24px;
+}
+
+.guide h3,
+.examples-title {
+  margin: 0 0 10px;
+  font-size: 0.95rem;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.guide-country {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.guide-country label {
+  font-weight: 600;
+  font-size: 0.93rem;
+}
+
+.guide-country input {
+  width: 8.5em;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.93rem;
+}
+
+.guide-country input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.chip {
+  padding: 5px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+
+.chip:hover,
+.chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.welcome p.guide-hint {
+  margin: 8px 0 12px;
+  font-size: 0.88rem;
+  max-width: none;
+}
+
+.welcome p.guide-hint.warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.topics {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.topic {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+}
+
+.topic:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.topic strong {
+  font-size: 0.95rem;
+}
+
+.topic span {
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.followups {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.followups-label {
+  color: var(--muted);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.row.assistant {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.korea-note {
+  max-width: min(88%, 620px);
+  padding: 10px 14px;
+  border: 1px solid var(--ask-border);
+  border-left-width: 4px;
+  border-radius: 12px;
+  background: var(--ask-soft);
+  color: var(--ask);
+  font-size: 0.9rem;
+}
+
+.korea-note p {
+  margin: 2px 0 0;
+}

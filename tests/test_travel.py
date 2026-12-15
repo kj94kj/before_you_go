@@ -282,3 +282,54 @@ def test_stream_abstains_on_uncited_refusal_sentence():
         ["껌은 금지입니다 [1]. 벌금 액수는 확인할 수 없습니다."],
     )
     assert events[-1][1]["outcome"] == "answer"
+
+
+# --- 추천 질문 가이드 ---
+
+def test_guide_lists_eight_topics_with_country_slot():
+    response = client.get("/travel/guide")
+
+    assert response.status_code == 200
+    topics = response.json()["topics"]
+    assert [topic["title"] for topic in topics] == [
+        "전자담배·담배", "상비약 반입", "술", "마약·대마", "운전", "사진·드론", "복장·종교·공공 예절", "치안·사기",
+    ]
+    assert all("{country}" in topic["question"] for topic in topics)
+
+
+def test_notices_cover_korean_law_and_medicine_only():
+    from services.travel.guide import notices_for, question_for
+
+    assert "한국 법" in notices_for(question_for("drugs", "태국"))[0]
+    assert "성분" in notices_for(question_for("medicine", "일본"))[0]
+    assert "성분" in notices_for("일본에 감기약 가져가도 돼?")[0]
+    # '약'이 들어간 다른 말에는 붙지 않습니다.
+    assert notices_for("일본 식당 예약은 어떻게 해?") == []
+    assert notices_for(question_for("driving", "일본")) == []
+
+
+def test_display_name_can_be_asked_again():
+    from services.travel.country_names import display_name, korean_names_ready, named_in
+
+    if not korean_names_ready():
+        pytest.skip("외교부 데이터(data/mofa)가 없으면 한국어 이름 확인을 건너뜁니다.")
+
+    assert display_name("usa") == "미국"
+    assert display_name("thailand") == "태국"
+    # 화면이 이 이름으로 추천 질문을 만들어 보내므로 나라 확인을 통과해야 합니다.
+    for slug in ("usa", "turkey", "nepal", "japan", "monaco", "united-arab-emirates"):
+        assert named_in(f"{display_name(slug)}의 운전 규정", slug)
+
+
+def test_missing_topics_flags_what_documents_do_not_cover():
+    from services.travel.guide import VAPE, missing_topics, notices_for, question_for
+
+    tobacco_only = [Document(page_content="You can bring 200 cigarettes.", metadata={})]
+    vape_document = [Document(page_content="Vapes and e-cigarettes are banned.", metadata={})]
+    question = question_for("vape", "대만")
+
+    assert missing_topics(question, tobacco_only) == [VAPE]
+    assert missing_topics(question, vape_document) == []
+    # '기술', '예술'의 술은 술 질문이 아닙니다.
+    assert missing_topics("일본 예술 공연 볼 때 주의할 점은?", tobacco_only) == []
+    assert "전자담배" in notices_for(question, [VAPE])[-1]
