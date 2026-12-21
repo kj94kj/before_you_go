@@ -14,8 +14,8 @@ class TravelRequest(BaseModel):
     mode: Literal["vector", "keyword", "hybrid"] = "hybrid"
     top_k: int = Field(default=5, ge=1, le=10)
     history: list[RagTurn] = Field(default_factory=list)
-    # 로그에만 쓰는 값: typed(직접 입력), suggested(추천 질문 클릭)
-    input_type: Literal["typed", "suggested"] = "typed"
+    # 로그에만 쓰는 값: typed(직접 입력), suggested(추천 질문 클릭), persona(가상 사용자 평가)
+    input_type: Literal["typed", "suggested", "persona"] = "typed"
 
 
 class FeedbackRequest(BaseModel):

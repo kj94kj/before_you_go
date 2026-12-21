@@ -27,7 +27,7 @@ class TravelQaLog(Base):
     sources: Mapped[list] = mapped_column(JSON, default=list)
     # answer(답함) / abstain(보류) / clarify(나라 되묻기) / error(오류) / stopped(사용자가 중지)
     outcome: Mapped[str] = mapped_column(String(10))
-    # typed(직접 입력) / suggested(추천 질문 클릭)
+    # typed(직접 입력) / suggested(추천 질문 클릭) / persona(가상 사용자 평가)
     input_type: Mapped[str] = mapped_column(String(10))
 
     # up / down. 평가하지 않았으면 비어 있습니다.

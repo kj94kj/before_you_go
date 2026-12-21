@@ -22,7 +22,7 @@ from services.travel.country_names import named_in
 from travel_eval_cases import ABSTAIN_CASES, GOLD_CASES, MOFA_CASES
 
 REASONS = {"wrong": "틀림", "no_answer": "답 안 함", "incomplete": "부족함"}
-INPUT_TYPES = {"typed": "직접 입력", "suggested": "추천 질문"}
+INPUT_TYPES = {"typed": "직접 입력", "suggested": "추천 질문", "persona": "가상 사용자"}
 OUTCOMES = {"answer": "답함", "abstain": "보류", "clarify": "나라 되묻기"}
 
 
