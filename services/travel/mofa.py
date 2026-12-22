@@ -285,6 +285,31 @@ def embassy_contact(slug: str) -> str | None:
     return f"{clean(row['embassy_kor_nm'])}({', '.join(details)})"
 
 
+def embassy_documents(country_slugs: list[str]) -> list:
+    """나라마다 한국 공관 연락처를 참고 문서 하나로 만듭니다. FCDO 문서와 함께 LLM에 넣을 때 씁니다."""
+    from langchain_core.documents import Document
+
+    fetched_at, by_country = load("embassy")
+    documents = []
+    for slug in country_slugs:
+        rows = by_country.get(SLUG_TO_ISO2.get(slug, ""))
+        text = describe_embassy(rows) if rows else None
+        if not text:
+            continue
+        documents.append(Document(
+            page_content=text,
+            metadata={
+                "country": rows[0]["country_nm"],
+                "country_slug": slug,
+                "section": DATASETS["embassy"][1],
+                "source": SOURCE_URL,
+                "updated_at": fetched_at,
+                "korean_embassy": True,
+            },
+        ))
+    return documents
+
+
 DESCRIBERS = {
     "entry_visa": describe_entry_visa,
     "travel_alarm": describe_travel_alarm,

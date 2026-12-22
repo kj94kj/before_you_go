@@ -42,7 +42,7 @@ def evidence_ok(kind: str, expected: dict, result: dict) -> bool:
         # 인용한 출처 중에 정답 나라의 청크이면서 원문 키워드가 들어 있는 것이 있어야 합니다.
         return all(
             any(
-                source["url"].split("/")[4] == slug
+                source["url"].split("/")[4:5] == [slug]
                 and any(k.lower() in source["content"].lower() for k in keywords)
                 for source in cited
             )

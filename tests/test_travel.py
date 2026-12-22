@@ -80,6 +80,33 @@ def test_mofa_topics():
     # 국적과 무관한 질문은 FCDO 검색으로 갑니다.
     assert generation.mofa_topics("태국 여행 유의할 점 알려줘", False) == []
     assert generation.mofa_topics("일본에서 비자카드 쓸 수 있어?", False) == []
+    # 여권 분실은 "대사관"이라는 말이 없어도 한국 공관 연락처로 답합니다.
+    assert generation.mofa_topics("호치민에서 여권 잃어버리면 어디로 연락해야 하나요", False, "passport") == ["embassy"]
+    # 도난·체포·사고는 FCDO 문서와 함께 답하므로 외교부 데이터만으로 답하지 않습니다.
+    assert generation.mofa_topics("태국에서 체포되면 대사관에 연락해야 해?", False, "incident") == []
+    assert generation.mofa_topics("방콕에서 지갑 도난당하면 어떻게 해?", False, "incident") == []
+
+
+def test_incident_context_points_to_korean_embassy():
+    from langchain_core.documents import Document
+    from services.travel import mofa
+
+    embassies = mofa.embassy_documents(["vietnam"])
+    if not embassies:
+        pytest.skip("외교부 데이터(data/mofa)가 없으면 건너뜁니다.")
+    fcdo = Document(page_content="Report the loss to the British Embassy.", metadata={
+        "country": "Vietnam travel advice", "country_slug": "vietnam", "section": "Crime",
+        "source": "https://www.gov.uk/foreign-travel-advice/vietnam/safety-and-security",
+    })
+    context = generation.format_context(embassies + [fcdo], {})
+    assert "[문서 1]은 그 나라에 있는 대한민국 공관 연락처입니다" in context
+    assert "영국 대사관·영사관·FCDO 연락처는 옮기지 마세요" in context
+    # LLM이 공관 안내를 빠뜨려도 고정 안내가 함께 나갑니다.
+    notice = generation.embassy_notices("incident", ["vietnam"])
+    assert len(notice) == 1 and "+82-2-3210-0404" in notice[0]
+    assert generation.embassy_notices("none", ["vietnam"]) == []
+    # 공관 문서가 없으면 지시문도 붙지 않습니다.
+    assert "대한민국 공관 연락처입니다" not in generation.format_context([fcdo], {})
 
 
 def test_mofa_entry_visa_text():
@@ -183,6 +210,47 @@ def test_mentioned_accepts_other_spellings_but_not_fake_countries():
     assert not mentioned("나니아 왕국은 치안이 어때?", "tanzania", ["나니아"])
     # 질문에 없는 단어는 LLM이 적어도 쓰지 않습니다.
     assert not mentioned("그럼 전자담배는?", "singapore", ["싱가폴"])
+
+
+def test_safety_kind_decides_the_search_query():
+    from services.travel.retrieval import HEALTH_DISASTER_QUERY, SAFETY_QUERY, SearchPlan
+
+    def plan(query, kind):
+        return SearchPlan(
+            countries=["Philippines"], country_mentions=[], specific_topic="", culture_overview=False,
+            safety_kind=kind, english_query=query, nationality_dependent=False, consular_help="none",
+        )
+
+    # 치안: 범죄 소제목으로만 찾습니다.
+    crime = plan("Philippines safety security", "crime")
+    assert (crime.query, crime.extra_query) == (SAFETY_QUERY, None)
+    # 넓은 안전: 범죄 소제목을 먼저 찾고 건강·자연재해 문단을 덧붙입니다.
+    general = plan("Is Mexico safe", "general")
+    assert (general.query, general.extra_query) == (SAFETY_QUERY, HEALTH_DISASTER_QUERY)
+    # 대상이 있는 안전(수돗물, 지진)과 그 밖의 질문은 원래 검색어 그대로입니다.
+    for kind in ("specific", "none"):
+        water = plan("drinking tap water Indonesia safety", kind)
+        assert (water.query, water.extra_query) == ("drinking tap water Indonesia safety", None)
+
+
+def test_general_safety_puts_crime_first_then_health_and_disasters():
+    from langchain_core.documents import Document
+    from services.travel.retrieval import HEALTH_DISASTER_QUERY, SAFETY_QUERY, SearchPlan
+
+    def docs(*names):
+        return [Document(page_content=name, metadata={"chunk_id": name}) for name in names]
+
+    found = {
+        SAFETY_QUERY: docs("crime1", "crime2", "crime3", "crime4", "crime5"),
+        HEALTH_DISASTER_QUERY: docs("crime1", "health", "weather", "flood"),
+    }
+    plan = SearchPlan(
+        countries=["Mexico"], country_mentions=[], specific_topic="", culture_overview=False,
+        safety_kind="general", english_query="Is Mexico safe", nationality_dependent=False, consular_help="none",
+    )
+    with patch.object(generation, "retrieve", side_effect=lambda query, slugs, mode, k: found[query][:k]):
+        result = generation.retrieve_for(plan, ["mexico"], "hybrid", 5)
+    assert [doc.page_content for doc in result] == ["crime1", "crime2", "crime3", "health", "weather"]
 
 
 def test_territories_use_the_country_document():

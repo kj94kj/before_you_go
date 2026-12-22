@@ -11,7 +11,7 @@ from services.travel import driving_license, mofa
 from services.travel.country_names import display_name, mentioned, territory_notices
 from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
 from services.travel.ingredients import ingredient_notes
-from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
+from services.travel.retrieval import EXTRA_DOCUMENTS, make_plan, resolve_country_slugs, retrieve
 
 
 LICENSE_NOTICE = (
@@ -45,8 +45,40 @@ TOPIC_WORDS = {
 }
 
 
-def mofa_topics(question: str, nationality_dependent: bool) -> list[str]:
+# 여권을 잃어버렸을 때 공관 연락처 앞에 붙이는 안내. 여권 재발급은 한국 공관의 업무입니다.
+PASSPORT_LOST = (
+    "여권을 잃어버리거나 도난당하면 그 나라에 있는 대한민국 공관에서 여권을 다시 발급받아야 합니다. "
+    "아래 공관에 연락하세요."
+)
+# 도난·체포·사고 질문: FCDO 문서(현지 대응)와 한국 공관 연락처를 함께 넣을 때 붙이는 지시문.
+EMBASSY_NOTE = (
+    "{numbers}은 그 나라에 있는 대한민국 공관 연락처입니다. 사용자는 한국인입니다. "
+    "경찰 신고, 현지 긴급 전화번호, 현지 법과 절차 같은 현지 대응은 나머지 문서에서 답하고, "
+    "대사관·영사관에 연락하라는 부분은 {numbers}의 대한민국 공관 이름과 전화번호로 안내하세요. "
+    "영국 대사관·영사관·FCDO 연락처는 옮기지 마세요."
+)
+
+
+# LLM이 답변에서 공관 안내를 빠뜨려도 화면에 항상 함께 보이도록 고정 안내로도 붙입니다.
+EMBASSY_NOTICE = "도움이 필요하면 한국 공관에 연락하세요: {where} · 외교부 영사콜센터(24시간) {call_center}"
+
+
+def embassy_notices(consular_help: str, country_slugs: list[str]) -> list[str]:
+    if consular_help != "incident":
+        return []
+    contacts = [contact for contact in map(mofa.embassy_contact, country_slugs) if contact]
+    where = ", ".join(contacts) if contacts else "가까운 대한민국 공관"
+    return [EMBASSY_NOTICE.format(where=where, call_center=mofa.CALL_CENTER)]
+
+
+def mofa_topics(question: str, nationality_dependent: bool, consular_help: str = "none") -> list[str]:
     topics = [topic for topic, words in TOPIC_WORDS.items() if words.search(question)]
+    # 여권 분실은 "대사관"이라는 말이 없어도 한국 공관 연락처로 답합니다.
+    if consular_help == "passport" and "embassy" not in topics:
+        topics.append("embassy")
+    # 도난·체포·사고는 현지 대응(FCDO)과 공관 연락처를 함께 보여 주므로 외교부 데이터만으로 답하지 않습니다.
+    if consular_help == "incident" and topics == ["embassy"]:
+        return []
     # 단어는 없지만 LLM이 국적 의존으로 본 질문(예: 후속 질문 "거기는 며칠 있을 수 있어?")은 입국 요건으로 봅니다.
     if not topics and nationality_dependent:
         topics = ["entry_visa"]
@@ -158,6 +190,9 @@ def format_context(documents, search_info) -> str:
     note = driving_license.context_note(documents)
     if note:
         context += "\n\n" + note
+    embassies = [f"[문서 {i}]" for i, doc in enumerate(documents, start=1) if doc.metadata.get("korean_embassy")]
+    if embassies:
+        context += "\n\n" + EMBASSY_NOTE.format(numbers=", ".join(embassies))
     missing = search_info.get("missing_topics")
     if missing:
         context += "\n\n" + MISSING_NOTE.format(topics=", ".join(missing))
@@ -176,6 +211,20 @@ def make_sources(documents):
         }
         for i, doc in enumerate(documents, start=1)
     ]
+
+
+def retrieve_for(plan, country_slugs, mode, top_k):
+    """검색 계획대로 문서를 찾습니다. 넓은 안전 질문은 범죄 문단 뒤에 건강·자연재해 문단을 덧붙입니다."""
+    if not plan.extra_query:
+        return retrieve(plan.query, country_slugs, mode, top_k)
+    extra_count = min(EXTRA_DOCUMENTS, top_k - 1)
+    documents = retrieve(plan.query, country_slugs, mode, top_k - extra_count)
+    seen = {doc.metadata["chunk_id"] for doc in documents}
+    extras = [
+        doc for doc in retrieve(plan.extra_query, country_slugs, mode, top_k)
+        if doc.metadata["chunk_id"] not in seen
+    ]
+    return documents + extras[:extra_count]
 
 
 @traceable(name="travel_prepare", run_type="chain")
@@ -207,7 +256,7 @@ async def prepare(question, history, country, mode, top_k):
         inherited = any(not mentioned(question, slug, mentions) for slug in country_slugs)
 
     # LLM에게 묻기 전에, 외교부 데이터로 답할 질문과 보류할 질문을 먼저 가려냅니다.
-    topics = mofa_topics(question, plan.nationality_dependent)
+    topics = mofa_topics(question, plan.nationality_dependent, plan.consular_help)
 
     refusal = None
     direct = None
@@ -226,9 +275,11 @@ async def prepare(question, history, country, mode, top_k):
         outcome = "clarify"
     elif topics:
         direct = mofa.answer(topics, country_slugs, question)
+        if plan.consular_help == "passport" and direct["answerable"]:
+            direct["answer"] = f"{PASSPORT_LOST}\n\n{direct['answer']}"
 
     documents = [] if refusal or direct else await asyncio.to_thread(
-        retrieve, plan.query, country_slugs, mode, top_k
+        retrieve_for, plan, country_slugs, mode, top_k
     )
 
     missing = missing_topics(question, documents) if documents else []
@@ -236,7 +287,12 @@ async def prepare(question, history, country, mode, top_k):
     # 운전 질문이면 한국 면허 기준 표의 값을 참고 문서 맨 앞에 넣습니다. FCDO의 면허 이야기는 영국 면허 기준입니다.
     licenses = [] if refusal or direct else driving_license.license_documents(question, country_slugs)
     licensed = {doc.metadata["country_slug"] for doc in licenses if not doc.metadata.get("fcdo_basis")}
-    documents = licenses + documents
+    # 도난·체포·사고 질문이면 한국 공관 연락처를 참고 문서 맨 앞에 넣습니다. FCDO의 대사관 안내는 영국 대사관입니다.
+    embassies = (
+        mofa.embassy_documents(country_slugs)
+        if plan.consular_help == "incident" and not (refusal or direct) else []
+    )
+    documents = embassies + licenses + documents
 
     search_info = {
         "countries": country_slugs,
@@ -244,7 +300,9 @@ async def prepare(question, history, country, mode, top_k):
         "country_labels": [display_name(slug) for slug in country_slugs],
         # 한국 법처럼 FCDO 문서에 없는 부분의 고정 안내. 나라를 알 때만 붙입니다.
         # 면허 안내는 한국 면허 표에 없는 나라만, 그 나라에 있는 한국 대사관 연락처와 함께 붙입니다.
-        "notices": territory_notices(question, country_slugs) + notices_for(
+        "notices": territory_notices(question, country_slugs)
+        + embassy_notices("none" if direct else plan.consular_help, country_slugs)
+        + notices_for(
             question, missing, unlisted=[slug for slug in country_slugs if slug not in licensed]
         ) if country_slugs else [],
         # 상비약 질문이면 이 나라 문서에 이름이 적힌 약 성분. 화면은 답변보다 먼저 보여 줍니다.
@@ -257,6 +315,8 @@ async def prepare(question, history, country, mode, top_k):
         "nationality_dependent": bool(topics),
         "source": "mofa" if direct else "fcdo",
         "mofa_topics": topics,
+        "consular_help": plan.consular_help,
+        "safety_kind": plan.safety_kind,
         "outcome": outcome,
     }
     return documents, history_text, search_info, refusal or NO_ANSWER, direct
@@ -301,6 +361,8 @@ def license_text_for(documents) -> str:
     """답변 아래 출처 문구. 한국 면허 표를 함께 썼으면 그 출처도 적습니다."""
     if any(doc.metadata.get("korean_license") and not doc.metadata.get("fcdo_basis") for doc in documents):
         return f"{LICENSE_NOTICE} {driving_license.LICENSE_NOTICE}"
+    if any(doc.metadata.get("korean_embassy") for doc in documents):
+        return f"{LICENSE_NOTICE} {mofa.LICENSE_NOTICE}"
     return LICENSE_NOTICE
 
 

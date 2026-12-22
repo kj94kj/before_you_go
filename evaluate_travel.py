@@ -325,7 +325,7 @@ def cites_gold(result, country_slug, keywords):
     """인용한 출처 중에 정답 청크(정답 나라 + 정답 키워드)가 있는지 봅니다."""
     cited = [s for s in result["sources"] if s["number"] in result["citations"]]
     return any(
-        source["url"].split("/")[4] == country_slug
+        source["url"].split("/")[4:5] == [country_slug]
         and any(keyword.lower() in source["content"].lower() for keyword in keywords)
         for source in cited
     )
