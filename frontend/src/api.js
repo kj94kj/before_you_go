@@ -21,6 +21,31 @@ const MESSAGES = {
   limit: '지금은 질문을 더 받을 수 없어요. 잠시 뒤 다시 시도해 주세요.',
 }
 
+// 무료 서버는 한동안 요청이 없으면 잠들고, 깨는 데 1분쯤 걸립니다.
+// 화면을 열 때 가벼운 주소(/health)를 먼저 불러, 사용자가 질문을 적는 동안 서버가 깨어나게 합니다.
+// 깨어나는 중에 질문을 보내면, 깨어날 때까지 기다린 뒤 보냅니다(대기 제한 50초에 걸리지 않게).
+const WAKE_TIMEOUT_MS = 90_000
+// 이 시간 동안 서버와 주고받은 것이 없으면 다시 잠들었을 수 있다고 보고 한 번 더 깨웁니다.
+const AWAKE_FOR_MS = 10 * 60_000
+let waking = null
+let lastAwake = 0
+
+export function wakeServer() {
+  if (Date.now() - lastAwake < AWAKE_FOR_MS) return Promise.resolve(true)
+  if (!waking) {
+    waking = fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(WAKE_TIMEOUT_MS) })
+      .then((response) => {
+        if (response.ok) lastAwake = Date.now()
+        return response.ok
+      })
+      .catch(() => false)
+      .finally(() => {
+        waking = null
+      })
+  }
+  return waking
+}
+
 /**
  * @param {{question: string, history: {question: string, answer: string}[], input_type: 'typed' | 'suggested'}} body
  * @param {(event: string, data: any) => void} onEvent
@@ -41,6 +66,13 @@ export async function streamChat(body, onEvent, signal) {
   signal?.addEventListener('abort', onUserAbort)
 
   try {
+    // 서버가 깨어나는 중이면 기다립니다. 실패해도 그대로 보내서 아래의 연결 오류 안내가 나오게 합니다.
+    await Promise.race([
+      wakeServer(),
+      new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true })),
+    ])
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+
     resetTimer()
     let response
     try {
@@ -79,6 +111,7 @@ export async function streamChat(body, onEvent, signal) {
       }
       if (chunk.done) break
       resetTimer()
+      lastAwake = Date.now()
 
       buffer += decoder.decode(chunk.value, { stream: true })
       // 이벤트는 빈 줄로 구분됩니다. 마지막 조각은 아직 덜 왔을 수 있으니 남겨 둡니다.

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { ChatError, fetchGuide, streamChat } from './api.js'
+import { ChatError, fetchGuide, streamChat, wakeServer } from './api.js'
 import ChatMessage from './components/ChatMessage.vue'
 
 // 서버는 최근 6턴만 쓰므로 그만큼만 보냅니다.
@@ -23,6 +23,7 @@ const guideCountry = ref('') // 첫 화면에서 고르거나 적은 나라
 const guideTopic = ref(null) // 첫 화면에서 고른 주제
 
 onMounted(async () => {
+  wakeServer() // 잠든 서버를 미리 깨웁니다. 결과는 기다리지 않습니다.
   guide.value = await fetchGuide()
 })
 
