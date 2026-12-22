@@ -4,6 +4,7 @@
 실행:
     python evaluate_personas.py                 # 52문항 전체
     python evaluate_personas.py --only p8,p5    # 페르소나 id에 이 글자가 들어 있는 것만
+    python evaluate_personas.py --match 싱가폴,괌  # 질문에 이 단어가 들어 있는 것만 (고친 부분만 다시 볼 때)
 
 질문마다 OpenAI 답변 생성 비용이 듭니다. 채점은 문자열 비교라 비용이 없습니다.
 로그(travel_qa_log)에는 input_type="persona"로 남아서 실제 사용자 질문과 구분됩니다.
@@ -78,11 +79,13 @@ def score(kind: str, expected: dict, groups: list, result: dict) -> dict:
 
 def main():
     only = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else None
+    match = sys.argv[sys.argv.index("--match") + 1].split(",") if "--match" in sys.argv else None
     cases = [
         (persona, case)
         for persona in PERSONAS
         if not only or any(word in persona["id"] for word in only)
         for case in persona["questions"]
+        if not match or any(word in case[0] for word in match)
     ]
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda item: ask(item[1][0]), cases))
@@ -121,8 +124,10 @@ def main():
     passed = sum(p for p, _ in summary.values())
     count = sum(c for _, c in summary.values())
     print(f"\n전체 통과 {passed}/{count}")
-    RESULT_FILE.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"답변 전문: {RESULT_FILE}")
+    # 일부만 돌렸을 때는 전체 결과 파일을 덮어쓰지 않습니다.
+    result_file = RESULT_FILE.with_name("persona_results_partial.json") if only or match else RESULT_FILE
+    result_file.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"답변 전문: {result_file}")
 
 
 if __name__ == "__main__":

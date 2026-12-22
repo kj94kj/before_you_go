@@ -8,7 +8,7 @@ from langsmith import traceable
 
 from schemas.rag import RagAnswer, RagTurn
 from services.travel import driving_license, mofa
-from services.travel.country_names import display_name, named_in
+from services.travel.country_names import display_name, mentioned, territory_notices
 from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
 from services.travel.ingredients import ingredient_notes
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
@@ -196,12 +196,14 @@ async def prepare(question, history, country, mode, top_k):
         # 실제로 적혀 있을 때만 씁니다 ("엘도라도" → 엘살바도르 같은 바꿔치기 방지).
         # "그럼 전자담배는?"처럼 나라가 생략된 질문은 이전 질문에 적힌 나라를 이어받게 됩니다.
         asked = [question] + [turn.question for turn in history[-6:]]
+        # "싱가폴"처럼 표기가 조금 다른 이름은 LLM이 짚은 단어(country_mentions)로 확인합니다.
+        mentions = plan.country_mentions
         country_slugs = [
             slug for slug in llm_slugs
-            if any(named_in(text, slug) for text in asked)
+            if any(mentioned(text, slug, mentions) for text in asked)
         ]
         unverified = [slug for slug in llm_slugs if slug not in country_slugs]
-        inherited = any(not named_in(question, slug) for slug in country_slugs)
+        inherited = any(not mentioned(question, slug, mentions) for slug in country_slugs)
 
     # LLM에게 묻기 전에, 외교부 데이터로 답할 질문과 보류할 질문을 먼저 가려냅니다.
     topics = mofa_topics(question, plan.nationality_dependent)
@@ -241,7 +243,7 @@ async def prepare(question, history, country, mode, top_k):
         "country_labels": [display_name(slug) for slug in country_slugs],
         # 한국 법처럼 FCDO 문서에 없는 부분의 고정 안내. 나라를 알 때만 붙입니다.
         # 면허 안내는 한국 면허 표에 없는 나라만, 그 나라에 있는 한국 대사관 연락처와 함께 붙입니다.
-        "notices": notices_for(
+        "notices": territory_notices(question, country_slugs) + notices_for(
             question, missing, unlisted=[slug for slug in country_slugs if slug not in licensed]
         ) if country_slugs else [],
         # 상비약 질문이면 이 나라 문서에 이름이 적힌 약 성분. 화면은 답변보다 먼저 보여 줍니다.

@@ -11,7 +11,12 @@ LLM은 "엘도라도 왕국"을 엘살바도르로, "제노비아 공국"을 리
 1. GOV.UK 영어 이름과 slug
 2. 외교부 데이터의 한국어 나라 이름 (data/mofa/*.json)
 3. 아래 ALIASES: 줄임말과 자주 묻는 도시
+
+"싱가폴", "말레이지아"처럼 표기만 조금 다른 이름은 목록에 일일이 넣지 않습니다.
+LLM이 질문에서 나라를 가리킨 단어(country_mentions)를 함께 돌려주면,
+그 단어가 질문에 실제로 있고 위 이름 중 하나와 발음이 비슷할 때 통과시킵니다 (mentioned).
 """
+from difflib import SequenceMatcher
 from functools import lru_cache
 
 from services.travel import mofa
@@ -20,7 +25,8 @@ from services.travel.parse import load_countries
 
 # 한국어 정식 이름으로는 안 잡히는 줄임말·다른 표기·도시. 필요할 때 여기에 추가합니다.
 ALIASES = {
-    "usa": ["미국", "미쿡", "usa", "america", "뉴욕", "하와이", "로스앤젤레스", "라스베이거스", "샌프란시스코"],
+    "usa": ["미국", "미쿡", "usa", "america", "뉴욕", "하와이", "로스앤젤레스", "라스베이거스", "샌프란시스코",
+            "괌", "사이판", "북마리아나"],
     "united-arab-emirates": ["아랍에미리트", "uae", "두바이", "아부다비"],
     "japan": ["도쿄", "오사카", "교토", "후쿠오카", "오키나와", "삿포로"],
     "thailand": ["태국", "방콕", "푸켓", "푸껫", "치앙마이", "파타야"],
@@ -174,3 +180,73 @@ def named_in(text: str, slug: str) -> bool:
         return True
     text = text.lower()
     return any(name in text for name in names_by_slug().get(slug, ()))
+
+
+# FCDO 문서가 따로 없고 다른 나라 문서에 포함되는 지역입니다.
+# {LLM이 줄 수 있는 영어 이름: (문서 slug, 한국어 이름)}. 한국어 이름은 ALIASES 에도 넣어 둡니다.
+TERRITORIES = {
+    "guam": ("usa", "괌"),
+    "northern mariana islands": ("usa", "북마리아나"),
+    "saipan": ("usa", "사이판"),
+    "hawaii": ("usa", "하와이"),
+}
+# 별도 문서가 없다는 안내를 붙일 지역. 하와이는 미국의 주라서 안내하지 않습니다.
+TERRITORY_NOTICE = (
+    "{name} 지역은 영국 FCDO 여행 권고에 따로 문서가 없어 {country} 문서를 기준으로 안내합니다. "
+    "{name} 지역에만 적용되는 규정은 다를 수 있습니다."
+)
+NOTICE_TERRITORIES = {"괌": "usa", "사이판": "usa", "북마리아나": "usa"}
+
+
+def territory_notices(question: str, country_slugs: list[str]) -> list[str]:
+    return [
+        TERRITORY_NOTICE.format(name=name, country=display_name(slug))
+        for name, slug in NOTICE_TERRITORIES.items()
+        if name in question and slug in country_slugs
+    ]
+
+
+# 한글 음절을 초성·중성·종성으로 풉니다. "싱가폴"과 "싱가포르"는 글자로는 절반만 같지만 자모로는 거의 같습니다.
+CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+JUNGSEONG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+JONGSEONG = " ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
+# 이 값보다 비슷해야 같은 나라의 다른 표기로 봅니다.
+# 싱가폴~싱가포르 0.94, 말레이지아~말레이시아 0.91, 벹남~베트남 0.92 는 통과하고,
+# 엘도라도~엘살바도르 0.57, 제노비아~조지아 0.71, 나니아~탄자니아 0.80 은 통과하지 못합니다.
+SIMILAR = 0.85
+
+
+def jamo(text: str) -> str:
+    letters = []
+    for char in text.lower():
+        code = ord(char) - 0xAC00
+        if 0 <= code < 11172:
+            letters.append(CHOSEONG[code // 588])
+            letters.append(JUNGSEONG[code % 588 // 28])
+            if code % 28:
+                letters.append(JONGSEONG[code % 28])
+        elif not char.isspace():
+            letters.append(char)
+    return "".join(letters)
+
+
+def similar_name(mention: str, slug: str) -> bool:
+    """이 단어가 이 나라 이름의 다른 표기로 볼 만큼 비슷한지."""
+    spelled = jamo(mention)
+    if len(spelled) < 4:
+        return False
+    return any(
+        SequenceMatcher(None, spelled, jamo(name), autojunk=False).ratio() >= SIMILAR
+        for name in names_by_slug().get(slug, ())
+    )
+
+
+def mentioned(text: str, slug: str, mentions: list[str] = ()) -> bool:
+    """이 나라가 글에 적혀 있는지. 정확한 이름이 없으면 LLM이 짚은 단어가 글에 있고 이름과 비슷한지 봅니다."""
+    if named_in(text, slug):
+        return True
+    lowered = text.lower()
+    return any(
+        mention.strip() and mention.strip().lower() in lowered and similar_name(mention.strip(), slug)
+        for mention in mentions
+    )

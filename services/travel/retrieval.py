@@ -17,6 +17,7 @@ from langchain_openai import ChatOpenAI
 from langsmith import traceable
 from pydantic import BaseModel, Field
 
+from services.travel.country_names import TERRITORIES
 from services.travel.parse import load_all_documents, load_countries
 from services.travel.store import get_travel_store
 
@@ -24,6 +25,13 @@ from services.travel.store import get_travel_store
 class SearchPlan(BaseModel):
     countries: list[str] = Field(
         description="질문이 가리키는 나라의 영어 이름(GOV.UK 표기). 특정 나라가 없으면 빈 목록"
+    )
+    country_mentions: list[str] = Field(
+        description=(
+            "countries에 적은 나라를 사용자가 질문(또는 이전 대화)에서 가리킨 단어를 글자 그대로. "
+            "조사는 빼고 이름만 적습니다 (예: '싱가폴에서 껌 씹어도 돼?' → ['싱가폴']). "
+            "특정 나라가 없으면 빈 목록"
+        )
     )
     specific_topic: str = Field(
         description=(
@@ -74,7 +82,10 @@ plan_prompt = ChatPromptTemplate.from_messages([
         "사용자는 영국 FCDO 해외여행 권고 문서에 대해 질문합니다.\n"
         "1) 질문이 가리키는 나라를 GOV.UK 표기 영어 이름으로 적으세요 "
         "(예: 일본→Japan, 아랍에미리트/두바이→United Arab Emirates, 미국→USA, 한국→South Korea). "
-        "도시만 나오면 그 도시가 속한 나라를 적으세요. 특정 나라가 없으면 빈 목록입니다.\n"
+        "도시만 나오면 그 도시가 속한 나라를 적으세요. 특정 나라가 없으면 빈 목록입니다. "
+        "싱가폴·말레이지아처럼 표기가 조금 달라도 같은 나라로 보고, "
+        "괌·사이판·하와이는 USA로 적으세요. "
+        "country_mentions에는 사용자가 그 나라를 가리킨 단어를 글자 그대로 적으세요.\n"
         "2) 영어 문서 검색용 영어 검색어를 쓰세요. 문서에 나올 법한 표현을 넣으세요 "
         "(예: 운전 → driving road travel driving licence international driving permit, "
         "전자담배 → vapes e-cigarettes ban, 껌 → chewing gum).\n"
@@ -119,11 +130,13 @@ def resolve_country_slugs(names: list[str]) -> list[str]:
     countries = load_countries()
     by_name = {normalize(title): slug for slug, title in countries.items()}
     by_slug = {normalize(slug): slug for slug in countries}
+    # 괌처럼 문서가 따로 없는 지역은 그 지역이 포함된 나라 문서로 연결합니다.
+    by_territory = {normalize(name): slug for name, (slug, _) in TERRITORIES.items()}
 
     slugs = []
     for name in names:
         key = normalize(name)
-        slug = by_name.get(key) or by_slug.get(key)
+        slug = by_name.get(key) or by_slug.get(key) or by_territory.get(key)
         if slug and slug not in slugs:
             slugs.append(slug)
     return slugs

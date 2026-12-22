@@ -167,6 +167,34 @@ def test_named_in_checks_question_text():
     assert not named_in("그럼 전자담배는?", "japan")
 
 
+def test_mentioned_accepts_other_spellings_but_not_fake_countries():
+    from services.travel.country_names import korean_names_ready, mentioned
+
+    if not korean_names_ready():
+        pytest.skip("외교부 데이터(data/mofa)가 없으면 한국어 이름 확인을 건너뜁니다.")
+
+    # LLM이 짚은 단어가 질문에 있고 나라 이름과 발음이 비슷하면 통과합니다.
+    assert mentioned("싱가폴 전담 들고가면 진짜 벌금임?", "singapore", ["싱가폴"])
+    assert mentioned("말레이지아가는데술가져가도되나요", "malaysia", ["말레이지아"])
+    assert mentioned("일본에서 운전하려면 뭐가 필요해?", "japan", [])
+    # 가상 국가는 LLM이 실제 나라와 짝지어도 이름이 비슷하지 않아 통과하지 못합니다.
+    assert not mentioned("엘도라도 왕국 입국할 때 비자 필요해?", "el-salvador", ["엘도라도 왕국"])
+    assert not mentioned("제노비아 공국에 술 가져가도 돼?", "libya", ["제노비아 공국"])
+    assert not mentioned("나니아 왕국은 치안이 어때?", "tanzania", ["나니아"])
+    # 질문에 없는 단어는 LLM이 적어도 쓰지 않습니다.
+    assert not mentioned("그럼 전자담배는?", "singapore", ["싱가폴"])
+
+
+def test_territories_use_the_country_document():
+    from services.travel.country_names import territory_notices
+    from services.travel.retrieval import resolve_country_slugs
+
+    assert resolve_country_slugs(["Guam"]) == ["usa"]
+    assert resolve_country_slugs(["Northern Mariana Islands", "USA"]) == ["usa"]
+    assert len(territory_notices("괌에서 조심해야할거?", ["usa"])) == 1
+    assert territory_notices("미국에서 조심해야할거?", ["usa"]) == []
+
+
 # --- /travel/chat/stream: 이벤트 종류 ---
 
 def stream_events(prepared, chunks=()):
