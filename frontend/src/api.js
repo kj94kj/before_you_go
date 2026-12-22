@@ -130,7 +130,7 @@ export async function sendFeedback(body) {
   }
 }
 
-/** 추천 질문 가이드(주제 8개와 자주 가는 나라). 실패하면 null 을 돌려주고 화면은 가이드 없이 동작합니다. */
+/** 추천 질문 가이드(주제 9개와 자주 가는 나라). 실패하면 null 을 돌려주고 화면은 가이드 없이 동작합니다. */
 export async function fetchGuide() {
   try {
     const response = await fetch(`${API_BASE}/travel/guide`)

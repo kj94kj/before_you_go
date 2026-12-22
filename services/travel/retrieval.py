@@ -49,38 +49,13 @@ class SearchPlan(BaseModel):
             "'태국에서 금기시되는 행동은?', '한국과 비교해서 일본의 특이한 점?'). 그 밖에는 false"
         )
     )
-    safety_kind: Literal["none", "crime", "general", "specific"] = Field(
-        description=(
-            "질문이 걱정하는 위험의 종류. 단어가 아니라 뜻으로 고릅니다. "
-            "crime(치안): 사람이 해치는 위험을 나라 전반으로 물을 때 — 치안, 범죄, 소매치기·강도·납치·사기가 "
-            "많은지, 밤에 혼자 다녀도 되는지 (예: '필리핀 치안', '밤에 다녀도 안전해?', '소매치기 많아?'). "
-            "general(넓은 안전): 무엇이 위험한지 정하지 않고 그 나라가 안전한지·위험한지 통째로 물을 때 "
-            "(예: '멕시코 안전해?', '이집트 위험해?', '지금 가도 괜찮아?'). "
-            "specific(대상 있는 안전): 몸이나 환경의 특정 위험을 물을 때 — 수돗물, 음식, 질병, 예방접종, "
-            "지진·태풍·날씨, 교통, 수영 등 (예: '수돗물 마셔도 돼?', '지진 위험해?', '모기 조심해야 해?'). "
-            "none: 위험이나 안전을 묻는 질문이 아닐 때 (법, 규정, 예절, 비자, 약 반입 등)"
-        )
-    )
     english_query: str = Field(
         description="영어 여행 권고 문서를 검색할 영어 키워드 문장"
     )
-    nationality_dependent: bool = Field(
-        description=(
-            "질문이 다음 넷 중 하나를 직접 물을 때만 true: 비자가 필요한지, "
-            "무비자로 며칠 머물 수 있는지, ESTA·eTA 같은 전자여행허가가 필요한지, "
-            "자기 나라 대사관·영사관 연락처. 그 밖에는 false "
-            "(운전면허, 입국 신고서·서류, 세관, 현금 한도, 출국세, 현지 법, 안전, 건강, "
-            "현지 긴급 전화번호 등)"
-        )
-    )
-    consular_help: Literal["none", "passport", "incident"] = Field(
-        description=(
-            "자기 나라 공관(대사관·영사관)의 도움이 필요한 상황인지. "
-            "passport: 여권을 잃어버렸거나 도난·훼손되어 재발급이 필요한 상황. "
-            "incident: 소지품 도난·강도, 체포·구금, 교통사고·큰 사고나 응급 상황처럼 "
-            "현지 대응(경찰 신고 등)과 공관 도움이 함께 필요한 상황. "
-            "none: 그 밖의 모든 질문 (여권 유효기간, 범죄가 많은지 같은 일반 치안, 규정을 묻는 질문 포함)"
-        )
+    question_type: Literal[
+        "visa", "passport_lost", "incident", "crime", "general_safety", "specific_risk", "other"
+    ] = Field(
+        description="질문 유형. 지시문 5)의 일곱 가지 중 질문의 뜻에 가장 가까운 것 하나"
     )
 
     @field_validator("specific_topic")
@@ -95,7 +70,7 @@ class SearchPlan(BaseModel):
         if self.culture_overview and not self.specific_topic.strip():
             return CULTURE_QUERY
         # 치안과 넓은 안전 질문은 범죄 소제목을 먼저 찾습니다. 대상이 있는 안전 질문은 그 주제 그대로 찾습니다.
-        if self.safety_kind in ("crime", "general"):
+        if self.question_type in ("crime", "general_safety"):
             return SAFETY_QUERY
         if OFF_VOCABULARY.search(self.english_query):
             # LLM 판정이 빗나가도 검색어에 문서에 없는 말이 남아 있으면 문서 표현으로 바꿉니다.
@@ -109,7 +84,7 @@ class SearchPlan(BaseModel):
     @property
     def extra_query(self) -> str | None:
         """넓은 안전 질문일 때 범죄 문단 뒤에 덧붙여 찾을 검색어 (건강, 자연재해). 그 밖에는 None."""
-        return HEALTH_DISASTER_QUERY if self.safety_kind == "general" else None
+        return HEALTH_DISASTER_QUERY if self.question_type == "general_safety" else None
 
 
 plan_prompt = ChatPromptTemplate.from_messages([
@@ -130,13 +105,23 @@ plan_prompt = ChatPromptTemplate.from_messages([
         "세관을 묻는 질문에만 쓰세요.\n"
         "4) '한국과 비교해서 일본은?'처럼 한국이 비교 기준으로만 나오면 "
         "묻는 대상인 나라만 적고, 검색어에도 비교 표현(compared to, differences from)을 넣지 마세요.\n"
-        "6) safety_kind는 질문이 걱정하는 위험의 뜻으로 고르세요. 한국어 '치안'은 범죄를, '안전'은 건강·재해까지 "
-        "포함하지만 영어로는 둘 다 safety가 되므로 영어로 옮기기 전에 한국어 뜻으로 판단하세요. "
-        "사람이 해치는 위험(치안, 범죄, 소매치기, '밤에 다녀도 안전해?')은 crime, "
-        "대상 없이 나라가 안전한지 통째로 물으면 general, "
-        "수돗물·음식·질병·지진·날씨·교통처럼 특정 위험이면 specific, 그 밖에는 none입니다.\n"
-        "5) 여권 분실·도난·재발급이면 consular_help를 passport로, 도난·체포·사고를 당했을 때 "
-        "어떻게 하느냐는 질문이면 incident로, 그 밖에는 none으로 하세요.\n"
+        "5) question_type은 아래 일곱 가지 중 질문의 뜻에 가장 가까운 것 하나를 고르세요. "
+        "단어가 아니라 뜻으로 고릅니다.\n"
+        "- visa: 추가 허가 없이 입국할 수 있는지, 얼마나 머물 수 있는지. 비자·무비자 체류 기간·전자여행허가는 "
+        "여권 국적마다 달라 이 문서(영국 국민 기준)로 답하면 안 됩니다. '비자'라는 말이 없어도 해당합니다 "
+        "('비자 필요해?', '여권만 있으면 됨?', '그냥 가도 돼?', '미리 신청하거나 받아야 할 거 있어?', '며칠까지 있을 수 있어?').\n"
+        "- passport_lost: 여권을 잃어버렸거나 도난당해 지금 여권이 없는 상황 ('여권 잃어버리면 어디로 연락해?').\n"
+        "- incident: 소지품 도난·강도, 체포·구금, 교통사고·응급 상황을 당했을 때 누구에게 연락하고 어떻게 대처하느냐 "
+        "('지갑 도난당했어', '체포되면 어떻게 돼?', '사고 나면?').\n"
+        "- crime: 치안. 사람이 해치는 위험이 그 나라에 많은지 "
+        "('필리핀 치안', '소매치기 많아?', '밤에 혼자 다녀도 안전해?', '위험한 동네 있어?').\n"
+        "- general_safety: 무엇이 위험한지 정하지 않고 그 나라가 안전한지 통째로 물을 때 "
+        "('멕시코 안전해?', '지금 가도 괜찮아?').\n"
+        "- specific_risk: 몸이나 환경의 특정 위험. 수돗물·음식·질병·벌레·지진·태풍·날씨·교통 "
+        "('수돗물 마셔도 돼?', '길거리 음식 안전해?', '지진 위험해?', '모기 조심해야 해?').\n"
+        "- other: 그 밖의 모든 질문. 법·규정·처벌·예절·약·세관 반입·운전 "
+        "('음주운전 걸리면 어떻게 돼?', '입국할 때 담배 몇 갑까지 돼?', '여권 유효기간 얼마나 남아야 해?', "
+        "'호텔에 여권 맡겨도 돼?', '여권 들고 다녀야 해?', '입국신고서 써야 해?').\n"
         "이전 대화는 생략된 나라·주제를 채우는 데만 쓰세요."
     ),
     ("human", "이전 대화:\n{history}\n\n현재 질문:\n{question}"),
@@ -159,7 +144,7 @@ CULTURE_QUERY = (
 # 필리핀 치안을 물었을 때 강도·납치 문단 대신 "출발 전 안내", "시위", "날씨" 문단이 올라왔습니다.
 # 한국어의 "치안"은 범죄를 뜻하므로 범죄 소제목을 가장 먼저, 그다음 테러·납치 소제목 표현으로 찾습니다.
 # 한국어 "치안"(범죄)과 "안전"(건강·재해 포함)은 영어로 둘 다 safety 가 되어 구분이 사라집니다.
-# 그래서 영어 검색어가 아니라 한국어 질문의 뜻으로 먼저 나눕니다 (SearchPlan.safety_kind).
+# 그래서 영어 검색어가 아니라 한국어 질문의 뜻으로 먼저 나눕니다 (SearchPlan.question_type).
 SAFETY_QUERY = (
     "crime street crime robbery theft pickpocketing bag snatching scams violent crime "
     "protecting yourself and your belongings kidnapping terrorism"

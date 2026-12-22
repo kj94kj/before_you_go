@@ -17,7 +17,7 @@ const inputEl = ref(null)
 let abortController = null
 let nextId = messages.value.reduce((max, m) => Math.max(max, m.id), 0) + 1
 
-// 추천 질문 가이드: 주제 8개와 질문 문구는 서버(GET /travel/guide)에서 받습니다.
+// 추천 질문 가이드: 주제 9개와 질문 문구는 서버(GET /travel/guide)에서 받습니다.
 const guide = ref(null)
 const guideCountry = ref('') // 첫 화면에서 고르거나 적은 나라
 const guideTopic = ref(null) // 첫 화면에서 고른 주제

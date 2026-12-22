@@ -63,24 +63,24 @@ EMBASSY_NOTE = (
 EMBASSY_NOTICE = "도움이 필요하면 한국 공관에 연락하세요: {where} · 외교부 영사콜센터(24시간) {call_center}"
 
 
-def embassy_notices(consular_help: str, country_slugs: list[str]) -> list[str]:
-    if consular_help != "incident":
+def embassy_notices(question_type: str, country_slugs: list[str]) -> list[str]:
+    if question_type != "incident":
         return []
     contacts = [contact for contact in map(mofa.embassy_contact, country_slugs) if contact]
     where = ", ".join(contacts) if contacts else "가까운 대한민국 공관"
     return [EMBASSY_NOTICE.format(where=where, call_center=mofa.CALL_CENTER)]
 
 
-def mofa_topics(question: str, nationality_dependent: bool, consular_help: str = "none") -> list[str]:
+def mofa_topics(question: str, question_type: str = "other") -> list[str]:
     topics = [topic for topic, words in TOPIC_WORDS.items() if words.search(question)]
     # 여권 분실은 "대사관"이라는 말이 없어도 한국 공관 연락처로 답합니다.
-    if consular_help == "passport" and "embassy" not in topics:
+    if question_type == "passport_lost" and "embassy" not in topics:
         topics.append("embassy")
     # 도난·체포·사고는 현지 대응(FCDO)과 공관 연락처를 함께 보여 주므로 외교부 데이터만으로 답하지 않습니다.
-    if consular_help == "incident" and topics == ["embassy"]:
+    if question_type == "incident" and topics == ["embassy"]:
         return []
-    # 단어는 없지만 LLM이 국적 의존으로 본 질문(예: 후속 질문 "거기는 며칠 있을 수 있어?")은 입국 요건으로 봅니다.
-    if not topics and nationality_dependent:
+    # 단어는 없지만 LLM이 비자·입국 유형으로 본 질문(예: 후속 질문 "거기는 며칠 있을 수 있어?")은 입국 요건으로 봅니다.
+    if not topics and question_type == "visa":
         topics = ["entry_visa"]
     return topics
 
@@ -256,7 +256,7 @@ async def prepare(question, history, country, mode, top_k):
         inherited = any(not mentioned(question, slug, mentions) for slug in country_slugs)
 
     # LLM에게 묻기 전에, 외교부 데이터로 답할 질문과 보류할 질문을 먼저 가려냅니다.
-    topics = mofa_topics(question, plan.nationality_dependent, plan.consular_help)
+    topics = mofa_topics(question, plan.question_type)
 
     refusal = None
     direct = None
@@ -275,7 +275,7 @@ async def prepare(question, history, country, mode, top_k):
         outcome = "clarify"
     elif topics:
         direct = mofa.answer(topics, country_slugs, question)
-        if plan.consular_help == "passport" and direct["answerable"]:
+        if plan.question_type == "passport_lost" and direct["answerable"]:
             direct["answer"] = f"{PASSPORT_LOST}\n\n{direct['answer']}"
 
     documents = [] if refusal or direct else await asyncio.to_thread(
@@ -290,7 +290,7 @@ async def prepare(question, history, country, mode, top_k):
     # 도난·체포·사고 질문이면 한국 공관 연락처를 참고 문서 맨 앞에 넣습니다. FCDO의 대사관 안내는 영국 대사관입니다.
     embassies = (
         mofa.embassy_documents(country_slugs)
-        if plan.consular_help == "incident" and not (refusal or direct) else []
+        if plan.question_type == "incident" and not (refusal or direct) else []
     )
     documents = embassies + licenses + documents
 
@@ -301,7 +301,7 @@ async def prepare(question, history, country, mode, top_k):
         # 한국 법처럼 FCDO 문서에 없는 부분의 고정 안내. 나라를 알 때만 붙입니다.
         # 면허 안내는 한국 면허 표에 없는 나라만, 그 나라에 있는 한국 대사관 연락처와 함께 붙입니다.
         "notices": territory_notices(question, country_slugs)
-        + embassy_notices("none" if direct else plan.consular_help, country_slugs)
+        + embassy_notices("other" if direct else plan.question_type, country_slugs)
         + notices_for(
             question, missing, unlisted=[slug for slug in country_slugs if slug not in licensed]
         ) if country_slugs else [],
@@ -315,8 +315,7 @@ async def prepare(question, history, country, mode, top_k):
         "nationality_dependent": bool(topics),
         "source": "mofa" if direct else "fcdo",
         "mofa_topics": topics,
-        "consular_help": plan.consular_help,
-        "safety_kind": plan.safety_kind,
+        "question_type": plan.question_type,
         "outcome": outcome,
     }
     return documents, history_text, search_info, refusal or NO_ANSWER, direct

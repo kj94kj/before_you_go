@@ -72,19 +72,19 @@ def test_rrf_prefers_documents_found_by_both():
 
 
 def test_mofa_topics():
-    assert generation.mofa_topics("일본에 무비자로 며칠까지 있을 수 있어?", False) == ["entry_visa"]
-    assert generation.mofa_topics("주태국 한국 대사관 전화번호 알려줘", True) == ["embassy"]
-    assert generation.mofa_topics("이스라엘 여행경보 몇 단계야?", False) == ["travel_alarm"]
-    # 단어가 없어도 LLM이 국적 의존으로 판정하면 입국 요건으로 봅니다.
-    assert generation.mofa_topics("거기는 며칠 있을 수 있어?", True) == ["entry_visa"]
+    assert generation.mofa_topics("일본에 무비자로 며칠까지 있을 수 있어?") == ["entry_visa"]
+    assert generation.mofa_topics("주태국 한국 대사관 전화번호 알려줘", "visa") == ["embassy"]
+    assert generation.mofa_topics("이스라엘 여행경보 몇 단계야?") == ["travel_alarm"]
+    # 단어가 없어도 LLM이 비자·입국 질문으로 판정하면 입국 요건으로 봅니다.
+    assert generation.mofa_topics("거기는 며칠 있을 수 있어?", "visa") == ["entry_visa"]
     # 국적과 무관한 질문은 FCDO 검색으로 갑니다.
-    assert generation.mofa_topics("태국 여행 유의할 점 알려줘", False) == []
-    assert generation.mofa_topics("일본에서 비자카드 쓸 수 있어?", False) == []
+    assert generation.mofa_topics("태국 여행 유의할 점 알려줘") == []
+    assert generation.mofa_topics("일본에서 비자카드 쓸 수 있어?") == []
     # 여권 분실은 "대사관"이라는 말이 없어도 한국 공관 연락처로 답합니다.
-    assert generation.mofa_topics("호치민에서 여권 잃어버리면 어디로 연락해야 하나요", False, "passport") == ["embassy"]
+    assert generation.mofa_topics("호치민에서 여권 잃어버리면 어디로 연락해야 하나요", "passport_lost") == ["embassy"]
     # 도난·체포·사고는 FCDO 문서와 함께 답하므로 외교부 데이터만으로 답하지 않습니다.
-    assert generation.mofa_topics("태국에서 체포되면 대사관에 연락해야 해?", False, "incident") == []
-    assert generation.mofa_topics("방콕에서 지갑 도난당하면 어떻게 해?", False, "incident") == []
+    assert generation.mofa_topics("태국에서 체포되면 대사관에 연락해야 해?", "incident") == []
+    assert generation.mofa_topics("방콕에서 지갑 도난당하면 어떻게 해?", "incident") == []
 
 
 def test_incident_context_points_to_korean_embassy():
@@ -104,7 +104,7 @@ def test_incident_context_points_to_korean_embassy():
     # LLM이 공관 안내를 빠뜨려도 고정 안내가 함께 나갑니다.
     notice = generation.embassy_notices("incident", ["vietnam"])
     assert len(notice) == 1 and "+82-2-3210-0404" in notice[0]
-    assert generation.embassy_notices("none", ["vietnam"]) == []
+    assert generation.embassy_notices("other", ["vietnam"]) == []
     # 공관 문서가 없으면 지시문도 붙지 않습니다.
     assert "대한민국 공관 연락처입니다" not in generation.format_context([fcdo], {})
 
@@ -212,23 +212,23 @@ def test_mentioned_accepts_other_spellings_but_not_fake_countries():
     assert not mentioned("그럼 전자담배는?", "singapore", ["싱가폴"])
 
 
-def test_safety_kind_decides_the_search_query():
+def test_question_type_decides_the_search_query():
     from services.travel.retrieval import HEALTH_DISASTER_QUERY, SAFETY_QUERY, SearchPlan
 
     def plan(query, kind):
         return SearchPlan(
             countries=["Philippines"], country_mentions=[], specific_topic="", culture_overview=False,
-            safety_kind=kind, english_query=query, nationality_dependent=False, consular_help="none",
+            question_type=kind, english_query=query,
         )
 
     # 치안: 범죄 소제목으로만 찾습니다.
     crime = plan("Philippines safety security", "crime")
     assert (crime.query, crime.extra_query) == (SAFETY_QUERY, None)
     # 넓은 안전: 범죄 소제목을 먼저 찾고 건강·자연재해 문단을 덧붙입니다.
-    general = plan("Is Mexico safe", "general")
+    general = plan("Is Mexico safe", "general_safety")
     assert (general.query, general.extra_query) == (SAFETY_QUERY, HEALTH_DISASTER_QUERY)
-    # 대상이 있는 안전(수돗물, 지진)과 그 밖의 질문은 원래 검색어 그대로입니다.
-    for kind in ("specific", "none"):
+    # 대상이 있는 안전(수돗물, 지진)을 포함해 그 밖의 유형은 원래 검색어 그대로입니다.
+    for kind in ("specific_risk", "other", "visa", "incident"):
         water = plan("drinking tap water Indonesia safety", kind)
         assert (water.query, water.extra_query) == ("drinking tap water Indonesia safety", None)
 
@@ -246,11 +246,21 @@ def test_general_safety_puts_crime_first_then_health_and_disasters():
     }
     plan = SearchPlan(
         countries=["Mexico"], country_mentions=[], specific_topic="", culture_overview=False,
-        safety_kind="general", english_query="Is Mexico safe", nationality_dependent=False, consular_help="none",
+        question_type="general_safety", english_query="Is Mexico safe",
     )
     with patch.object(generation, "retrieve", side_effect=lambda query, slugs, mode, k: found[query][:k]):
         result = generation.retrieve_for(plan, ["mexico"], "hybrid", 5)
     assert [doc.page_content for doc in result] == ["crime1", "crime2", "crime3", "health", "weather"]
+
+
+def test_visa_button_is_answered_from_mofa_data():
+    from services.travel.guide import question_for
+
+    question = question_for("visa", "대만")
+    assert generation.mofa_topics(question) == ["entry_visa"]
+    # LLM이 "여권만 있으면 됨?"을 입국 허가 질문으로 보면 "비자"라는 말이 없어도 외교부로 갑니다.
+    assert generation.mofa_topics("대만 갈건데 걍 여권만 있으면 됨?", "visa") == ["entry_visa"]
+    assert generation.mofa_topics("호텔에 여권 맡겨도 돼?") == []
 
 
 def test_territories_use_the_country_document():
@@ -416,13 +426,13 @@ def test_stream_abstains_on_uncited_refusal_sentence():
 
 # --- 추천 질문 가이드 ---
 
-def test_guide_lists_eight_topics_with_country_slot():
+def test_guide_lists_topics_with_country_slot():
     response = client.get("/travel/guide")
 
     assert response.status_code == 200
     topics = response.json()["topics"]
     assert [topic["title"] for topic in topics] == [
-        "전자담배·담배", "상비약 반입", "술", "마약·대마", "운전", "사진·드론", "복장·종교·공공 예절", "치안·사기",
+        "비자·입국", "전자담배·담배", "상비약 반입", "술", "마약·대마", "운전", "사진·드론", "복장·종교·공공 예절", "치안·사기",
     ]
     assert all("{country}" in topic["question"] for topic in topics)
 
