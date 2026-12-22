@@ -6,7 +6,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from langsmith import traceable
 
-from schemas.rag import RagAnswer, RagTurn
+from schemas.rag import RagTurn
 from services.travel import driving_license, mofa
 from services.travel.country_names import display_name, mentioned, territory_notices
 from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
@@ -81,8 +81,7 @@ answer_prompt = ChatPromptTemplate.from_messages([
     ("human", "{question}"),
 ])
 
-structured_chain = answer_prompt | llm.with_structured_output(RagAnswer, method="json_schema")
-
+# /travel/chat 과 /travel/chat/stream 이 함께 쓰는 프롬프트입니다 (ask 는 stream 의 결과를 모읍니다).
 # 스트리밍은 구조화 출력(answerable, citations)을 쓸 수 없어서 글 안에 표시를 남기게 합니다.
 # 근거가 없으면 NO_ANSWER_MARK 한 단어만 쓰게 하고, 인용은 문장 끝 [1] 표시로 받습니다.
 NO_ANSWER_MARK = "NO_ANSWER"
@@ -263,38 +262,36 @@ async def prepare(question, history, country, mode, top_k):
 
 @traceable(name="travel_chat", run_type="chain")
 async def ask(question, history, country=None, mode="hybrid", top_k=5):
-    documents, history_text, search_info, no_answer, direct = await prepare(
-        question, history, country, mode, top_k
-    )
+    """/travel/chat 용. 화면이 쓰는 stream()을 끝까지 돌려서 한 덩어리로 모읍니다.
 
-    if direct:
-        return {**direct, "search": search_info, "license": mofa.LICENSE_NOTICE}
-
-    if not documents:
-        return {
-            "answer": no_answer,
-            "answerable": False,
-            "citations": [],
-            "sources": [],
-            "search": search_info,
-            "license": LICENSE_NOTICE,
-        }
-
-    result: RagAnswer = await structured_chain.ainvoke({
-        "history": history_text,
-        "context": format_context(documents, search_info),
-        "question": question,
-    })
-
-    citations = [n for n in result.citations if 1 <= n <= len(documents)]
+    예전에는 여기만 다른 프롬프트(구조화 출력)를 써서, 평가 결과가 실제 화면과 달랐습니다.
+    이제 프롬프트, NO_ANSWER 규칙, 보류 판정이 모두 stream()과 같습니다.
+    """
+    answer = ""
+    sources = []
+    search_info = {}
+    done = {}
+    async for item in stream(question, history, country, mode, top_k):
+        event, data = item["event"], item["data"]
+        if event == "search":
+            search_info = data
+        elif event == "sources":
+            sources = data
+        elif event == "delta":
+            answer += data["content"]
+        elif event in ("abstain", "clarify"):
+            # 화면처럼, 이미 받은 글이 있어도 안내 문구로 바꿉니다.
+            answer = data["message"]
+        elif event == "done":
+            done = data
 
     return {
-        "answer": result.answer,
-        "answerable": result.answerable,
-        "citations": citations if result.answerable else [],
-        "sources": make_sources(documents),
+        "answer": answer,
+        "answerable": done.get("outcome") == "answer",
+        "citations": done.get("citations", []),
+        "sources": sources,
         "search": search_info,
-        "license": license_text_for(documents),
+        "license": done.get("license", LICENSE_NOTICE),
     }
 
 

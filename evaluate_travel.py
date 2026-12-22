@@ -75,6 +75,24 @@ class CachedChain:
         cache[key] = result.model_dump()
         return result
 
+    async def astream(self, inputs, *args, **kwargs):
+        """글로 답하는 체인용. 조각을 모은 전체 글을 저장하고, 다음에는 한 조각으로 돌려줍니다."""
+        text = json.dumps([self.salt, inputs], ensure_ascii=False, sort_keys=True, default=str)
+        key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if USE_CACHE and key in cache:
+            calls["cached"] += 1
+            yield cache[key]["text"]
+            return
+        answer = ""
+        try:
+            async for chunk in self.chain.astream(inputs, *args, **kwargs):
+                answer += chunk
+                yield chunk
+        finally:
+            # 서비스 코드가 NO_ANSWER 를 보고 중간에 멈춰도 그때까지의 글을 저장합니다.
+            calls["new"] += 1
+            cache[key] = {"text": answer}
+
 
 def prompt_text(prompt):
     return "".join(message.prompt.template for message in prompt.messages)
@@ -82,7 +100,6 @@ def prompt_text(prompt):
 
 def cache_service_chains():
     """서비스 코드는 그대로 두고, 평가할 때만 검색 계획과 답변 생성 호출을 캐시로 감쌉니다."""
-    from schemas.rag import RagAnswer
     from services.travel import generation, retrieval
 
     retrieval.plan_chain = CachedChain(
@@ -91,10 +108,10 @@ def cache_service_chains():
          retrieval.plan_llm.model_name],
         retrieval.SearchPlan,
     )
-    generation.structured_chain = CachedChain(
-        generation.structured_chain,
-        [prompt_text(generation.answer_prompt), generation.llm.model_name],
-        RagAnswer,
+    generation.text_chain = CachedChain(
+        generation.text_chain,
+        [prompt_text(generation.stream_prompt), generation.llm.model_name],
+        str,
     )
 
 

@@ -222,6 +222,41 @@ def search_info(outcome="answer", source="fcdo"):
     return {"source": source, "outcome": outcome}
 
 
+def ask_with(prepared, chunks=()):
+    """prepare 결과와 LLM 조각을 가짜로 넣고 /travel/chat 이 쓰는 ask 를 부릅니다."""
+    import asyncio
+
+    class FakeChain:
+        async def astream(self, _):
+            for chunk in chunks:
+                yield chunk
+
+    with patch.object(generation, "prepare", new=AsyncMock(return_value=prepared)), \
+            patch.object(generation, "text_chain", FakeChain()):
+        return asyncio.run(generation.ask("질문", []))
+
+
+def test_chat_uses_the_same_rules_as_stream():
+    from langchain_core.documents import Document
+
+    document = Document(page_content="내용", metadata={
+        "country": "Japan travel advice", "country_slug": "japan", "section": "Road travel",
+        "source": "https://www.gov.uk/foreign-travel-advice/japan/safety-and-security",
+    })
+    prepared = ([document], "없음", search_info(), "근거 없음", None)
+
+    # 근거가 없다는 표시가 나오면 화면처럼 보류로 바꿉니다.
+    result = ask_with(prepared, ["NO_", "ANSWER"])
+    assert (result["answerable"], result["citations"]) == (False, [])
+    assert "NO_ANSWER" not in result["answer"]
+
+    # 답했으면 글 안의 [1] 표시가 인용 번호가 됩니다.
+    result = ask_with(prepared, ["헬멧을 써야 합니다", "[1]."])
+    assert (result["answerable"], result["citations"]) == (True, [1])
+    assert result["answer"] == "헬멧을 써야 합니다[1]."
+    assert result["sources"][0]["number"] == 1
+
+
 DOCUMENT = Document(
     page_content="Chewing gum is banned.",
     metadata={"country": "Singapore", "section": "Laws", "source": "https://www.gov.uk/x"},
