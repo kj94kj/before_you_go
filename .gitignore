@@ -20,8 +20,10 @@ __pycache__/
 *.db
 *.sqlite3
 
-# 데이터
-data/
+# 데이터. 서버가 실행 중에 읽는 공개 문서(여행 권고, 외교부 데이터)만 올리고, 평가 결과와 캐시는 올리지 않습니다.
+data/*
+!data/travel_advice/
+!data/mofa/
 
 # 프런트엔드
 node_modules/

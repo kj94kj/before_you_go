@@ -18,6 +18,7 @@ const MESSAGES = {
   timeout: '응답이 너무 오래 걸려 중단했습니다. 잠시 뒤 다시 시도해 주세요.',
   server: '답변을 만드는 중 문제가 생겼습니다. 잠시 뒤 다시 시도해 주세요.',
   invalid: '질문을 보내지 못했습니다. 내용을 확인해 주세요.',
+  limit: '지금은 질문을 더 받을 수 없어요. 잠시 뒤 다시 시도해 주세요.',
 }
 
 /**
@@ -54,6 +55,11 @@ export async function streamChat(body, onEvent, signal) {
       throw new ChatError(timedOut ? MESSAGES.timeout : MESSAGES.network, timedOut ? 'timeout' : 'network')
     }
 
+    if (response.status === 429) {
+      // 요청 수 제한이나 하루 사용량 상한에 걸린 경우. 서버가 보낸 안내 문구를 그대로 보여 줍니다.
+      const detail = await response.json().then((body) => body.detail).catch(() => null)
+      throw new ChatError(typeof detail === 'string' ? detail : MESSAGES.limit, 'limit')
+    }
     if (!response.ok) {
       throw new ChatError(response.status === 422 ? MESSAGES.invalid : MESSAGES.server, 'server')
     }

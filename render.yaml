@@ -1,0 +1,36 @@
+# Render 배포 설정(Blueprint). 백엔드(FastAPI)만 올립니다.
+# 화면은 Cloudflare Pages, DB는 Supabase에 둡니다. 순서는 README.md의 "배포" 참고.
+services:
+  - type: web
+    name: before-you-go-api
+    runtime: python
+    plan: free
+    # main 에 푸시해도 배포되지 않습니다. deploy 브랜치에 올릴 때만 배포됩니다.
+    #   git push origin main:deploy
+    branch: deploy
+    autoDeployTrigger: commit
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: ENABLE_PRACTICE_ROUTERS
+        value: "false"
+      - key: LANGSMITH_TRACING
+        value: "false"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "5"
+      - key: RATE_LIMIT_PER_DAY
+        value: "50"
+      - key: DAILY_COST_LIMIT_USD
+        value: "1.0"
+      # 아래 값은 비밀이라 파일에 적지 않습니다. Render 화면에서 직접 넣습니다.
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: RAG_DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false

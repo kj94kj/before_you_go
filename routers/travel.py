@@ -2,11 +2,11 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from schemas.travel import FeedbackRequest, TravelRequest
-from services.travel import generation, guide, qa_log
+from services.travel import generation, guide, limits, qa_log
 from services.travel.parse import load_countries
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
 
@@ -30,7 +30,11 @@ def guide_topics():
     return {"topics": guide.TOPICS, "countries": guide.COUNTRIES}
 
 
-@router.post("/search")
+# LLM을 부르는 주소에는 요청 수 제한과 하루 비용 상한을 겁니다 (services/travel/limits.py).
+LIMITED = [Depends(limits.guard)]
+
+
+@router.post("/search", dependencies=LIMITED)
 async def search(request: TravelRequest):
     plan = await make_plan(request.question)
     slugs = [request.country] if request.country else resolve_country_slugs(plan.countries)
@@ -42,7 +46,7 @@ async def search(request: TravelRequest):
     }
 
 
-@router.post("/chat")
+@router.post("/chat", dependencies=LIMITED)
 async def chat(request: TravelRequest):
     result = await generation.ask(
         request.question,
@@ -74,7 +78,7 @@ def sse(event: str, data) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-@router.post("/chat/stream")
+@router.post("/chat/stream", dependencies=LIMITED)
 async def chat_stream(request: TravelRequest):
     """이벤트 종류: search, sources, delta, abstain, clarify, done, error.
 

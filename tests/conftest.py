@@ -3,7 +3,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from services.travel import qa_log
+from services.travel import limits, qa_log
 
 
 @pytest.fixture(autouse=True)
@@ -17,4 +17,10 @@ def log_engine(monkeypatch):
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     monkeypatch.setattr(qa_log, "SessionLocal", sessionmaker(bind=engine))
+    # 사용량도 실제 DB에 쌓지 않습니다. 요청 수 제한과 비용 상한은 꺼 두고, 확인하는 테스트(test_travel_limits.py)만 켭니다.
+    monkeypatch.setattr(limits, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "0")
+    monkeypatch.setenv("RATE_LIMIT_PER_DAY", "0")
+    monkeypatch.setenv("DAILY_COST_LIMIT_USD", "0")
+    limits.reset_rate()
     return engine

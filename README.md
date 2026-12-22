@@ -32,6 +32,105 @@ python review_feedback.py              # 👎·보류 질문을 평가셋 형식
 cd frontend && npm install && npm run dev   # 웹 화면: http://localhost:5173 (FastAPI 서버가 8000번에 켜져 있어야 함)
 ```
 
+## 배포 (2026-12-23)
+
+코드는 하나이고, 로컬과 배포의 차이는 환경변수뿐입니다. 로컬은 `.env`, 배포는 각 플랫폼의 환경변수 화면에 넣습니다.
+이름과 설명은 `.env.example`에 있습니다.
+
+| 부분 | 로컬 | 배포 (모두 무료 플랜) |
+|---|---|---|
+| 화면 (`frontend/`) | `npm run dev` | Cloudflare Pages |
+| 백엔드 (FastAPI) | `fastapi dev main.py` | Render (`render.yaml`) |
+| DB (pgvector) | `docker compose up -d` | Supabase |
+
+### 평소 흐름: 푸시와 배포는 따로
+
+```bash
+git push origin main            # 코드만 올라갑니다. 배포되지 않습니다.
+git push origin main:deploy     # 배포하고 싶을 때만. 화면과 백엔드가 함께 새로 올라갑니다.
+```
+
+Cloudflare Pages와 Render가 `deploy` 브랜치만 지켜보게 해 두었기 때문입니다.
+
+### 처음 한 번 하는 설정
+
+**1. GitHub 저장소**
+- GitHub에서 빈 저장소를 만들고, 이 폴더에서 `git init`, 커밋, `git remote add origin <주소>`, `git push -u origin main`을 합니다.
+- `.env`는 `.gitignore`에 있어서 올라가지 않습니다. `data/travel_advice`, `data/mofa`는 서버가 실행 중에 읽으므로 올라갑니다(약 15MB, 공개 문서).
+- `git push origin main:deploy`로 `deploy` 브랜치를 만듭니다.
+
+**2. Supabase (DB)**
+- 프로젝트를 만들고(지역은 Seoul 또는 Tokyo), DB 비밀번호는 영문과 숫자로만 정합니다(특수문자는 주소에 넣을 때 깨집니다).
+- SQL Editor에서 `create extension if not exists vector with schema public;` 를 실행합니다.
+- 위쪽 Connect 버튼에서 **Session pooler** 주소를 복사합니다. Direct connection은 IPv6 전용이라 Render에서 붙지 않고, Transaction pooler(6543 포트)는 asyncpg와 맞지 않습니다.
+- 로컬 DB의 문서 표를 그대로 옮깁니다. 임베딩을 다시 만들지 않으므로 OpenAI 비용이 들지 않습니다.
+  ```bash
+  docker compose up -d
+  docker exec fastapi-postgres pg_dump -U fastapi -d fastapidb -t travel_advice --no-owner --no-privileges -f /tmp/travel_advice.sql
+  docker exec fastapi-postgres psql "<Session pooler 주소>" -f /tmp/travel_advice.sql
+  ```
+- 질문 로그(`travel_qa_log`)와 사용량(`travel_usage_daily`) 표는 서버가 처음 켜질 때 스스로 만듭니다.
+
+**3. Render (백엔드)**
+- New → Blueprint에서 이 저장소를 고르면 `render.yaml`을 읽어 서비스를 만듭니다.
+- 비밀값 네 개를 화면에서 넣습니다.
+  - `OPENAI_API_KEY`
+  - `DATABASE_URL`: Session pooler 주소의 앞부분을 `postgresql+psycopg://`로 바꾼 것
+  - `RAG_DATABASE_URL`: 같은 주소의 앞부분을 `postgresql+asyncpg://`로 바꾼 것
+  - `CORS_ORIGINS`: 4번에서 받는 화면 주소 (예: `https://before-you-go.pages.dev`). 처음에는 비워 두고 4번 뒤에 채웁니다.
+- `https://<서비스 이름>.onrender.com/health`가 `{"status":"ok"}`를 돌려주면 켜진 것입니다.
+
+**4. Cloudflare Pages (화면)**
+- Pages 프로젝트를 만들 때 이 저장소를 연결하고 아래처럼 넣습니다.
+  - Production branch: `deploy`
+  - Root directory: `frontend`, Build command: `npm run build`, Build output directory: `dist`
+  - 환경변수 `VITE_API_BASE`: Render 주소 (예: `https://before-you-go-api.onrender.com`)
+- Settings → Builds의 Branch control에서 Preview branch를 **None**으로 바꿉니다. 그래야 `main` 푸시가 빌드 횟수(한 달 500번)를 쓰지 않습니다.
+- 받은 `pages.dev` 주소를 Render의 `CORS_ORIGINS`에 넣습니다.
+
+**5. OpenAI 사용 한도**
+- OpenAI 대시보드의 Limits에서 한 달 예산을 낮게 정해 둡니다. 아래 "하루 비용 상한"이 뚫려도 여기서 멈춥니다.
+
+### 무료 플랜에서 알아 둘 것 (2026-12-23 확인)
+
+- **Render**: 15분 동안 요청이 없으면 잠들고, 다음 요청에서 깨는 데 1분쯤 걸립니다. 화면의 대기 제한(50초)보다 길어서 잠든 뒤 첫 질문은 실패할 수 있습니다.
+- **Supabase**: DB 500MB, 일주일 동안 쓰지 않으면 일시 정지됩니다. 대시보드에서 직접 다시 켭니다.
+- **Cloudflare Pages**: 빌드 한 달 500번, 트래픽 무제한.
+- 조건은 자주 바뀌므로 각 플랫폼의 요금 페이지를 다시 확인합니다.
+
+### 요청 수 제한과 하루 비용 상한 (`services/travel/limits.py`)
+
+LLM을 부르는 주소(`/travel/chat`, `/travel/chat/stream`, `/travel/search`)에만 겁니다. 넘으면 429와 안내 문구를 돌려주고, 화면은 그 문구를 오류 카드로 보여 줍니다.
+
+| 환경변수 | 기본값 | 뜻 |
+|---|---|---|
+| `RATE_LIMIT_PER_MINUTE` | 5 | IP 하나가 1분에 보낼 수 있는 질문 수 |
+| `RATE_LIMIT_PER_DAY` | 50 | IP 하나가 24시간에 보낼 수 있는 질문 수 |
+| `DAILY_COST_LIMIT_USD` | 1.0 | 하루(한국 시간) OpenAI 비용 상한. 넘으면 그날은 모두에게 닫힙니다 |
+
+- 0으로 두면 그 제한을 끕니다.
+- 요청 수는 메모리에서 세므로 서버가 잠들었다 깨면 초기화됩니다. IP는 꾸며 보낼 수도 있습니다. 그래서 비용 상한을 마지막 방어선으로 둡니다.
+- 비용은 LLM 호출이 끝날 때 응답에 적힌 토큰 수로 계산해 `travel_usage_daily` 표에 더합니다. 서버가 잠들어도 남습니다.
+  실제 호출로 확인한 값은 질문 이해 약 2,150 토큰, 답변 생성은 문서 5개 기준 수천 토큰이라 질문 하나에 약 0.001달러입니다.
+- 임베딩 비용(질문당 몇 토큰)과 중간에 끊긴 답변의 토큰은 세지 않습니다. 금액이 작아서 뺐습니다.
+- 오늘 쓴 금액 확인: `select * from travel_usage_daily order by day desc;`
+
+### 단계별 소요 시간 로그
+
+질문 하나가 끝날 때마다 서버 로그에 한 줄이 남습니다. Render에서는 Logs 화면에서 봅니다.
+
+```
+2026-12-23 05:40:12 INFO services.travel.generation: travel timing plan=0.82s search=0.31s first_token=0.95s generate=3.20s total=4.41s outcome=answer source=fcdo
+```
+
+- `plan`: 질문 이해(LLM 1회), `search`: 문서 검색, `first_token`: 답변 첫 글자까지, `generate`: 답변 생성 전체, `total`: 전체.
+- 질문 내용은 이 줄에 적지 않습니다(질문은 `travel_qa_log`에 있습니다).
+
+### 연습용 주소
+
+`ENABLE_PRACTICE_ROUTERS=false`(배포 기본값)이면 todo, `/llm`, `/rag` 같은 연습용 주소를 열지 않고 여행 채팅만 엽니다.
+연습용 주소는 요청 수 제한 없이 OpenAI를 부르고, 일부는 `requirements.txt`에 없는 패키지를 써서 배포 서버에서 켜지지도 않습니다. 로컬 기본값은 `true`라 지금처럼 모두 열립니다.
+
 ## 구조와 이유
 | 단계 | 방식 | 이유 |
 |---|---|---|
@@ -48,7 +147,7 @@ cd frontend && npm install && npm run dev   # 웹 화면: http://localhost:5173 
 
 ## 웹 화면 (2026-12-13)
 
-`frontend/`에 Vue 3 + Vite로 만든 채팅 화면이 있습니다. 로그인과 배포는 아직 없습니다.
+`frontend/`에 Vue 3 + Vite로 만든 채팅 화면이 있습니다. 로그인은 아직 없습니다. 배포 방법은 위 "배포"에 있습니다.
 
 - 첫 화면에 추천 질문 가이드(자주 문제 되는 9개 주제)가 있고, 답변은 글자가 생성되는 대로 보입니다.
   나라를 고르면 "태국의 운전"처럼 바뀐 주제 카드를 눌러 바로 물어볼 수 있고, 대화 중에는 입력창 위에 같은 나라의 주제 버튼이 나옵니다.

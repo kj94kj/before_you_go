@@ -19,6 +19,7 @@ from langsmith import traceable
 from pydantic import BaseModel, Field, field_validator
 
 from services.travel.country_names import TERRITORIES
+from services.travel.limits import usage_tracker
 from services.travel.parse import load_all_documents, load_countries
 from services.travel.store import get_travel_store
 
@@ -163,7 +164,7 @@ EXTRA_DOCUMENTS = 2
 PHOTO_WORDS = re.compile(r"\bphoto(s|graph\w*)?\b|\bfilming\b|\bcameras?\b", re.IGNORECASE)
 PHOTO_QUERY = "taking photos photographing cameras secure areas military sites government buildings airports"
 
-plan_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+plan_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, callbacks=[usage_tracker])
 plan_chain = plan_prompt | plan_llm.with_structured_output(SearchPlan, method="json_schema")
 
 

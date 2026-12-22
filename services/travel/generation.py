@@ -1,5 +1,8 @@
 import asyncio
+import logging
 import re
+import time
+from contextvars import ContextVar
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -11,6 +14,7 @@ from services.travel import driving_license, mofa
 from services.travel.country_names import display_name, mentioned, territory_notices
 from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
 from services.travel.ingredients import ingredient_notes
+from services.travel.limits import usage_tracker
 from services.travel.retrieval import EXTRA_DOCUMENTS, make_plan, resolve_country_slugs, retrieve
 
 
@@ -84,7 +88,12 @@ def mofa_topics(question: str, question_type: str = "other") -> list[str]:
         topics = ["entry_visa"]
     return topics
 
-llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+# stream_usage: 스트리밍 응답 끝에 토큰 수를 받아 하루 비용 상한(limits.py)에 더합니다.
+llm = ChatOpenAI(model="gpt-4o-mini", temperature=0, stream_usage=True, callbacks=[usage_tracker])
+
+logger = logging.getLogger(__name__)
+# 질문 하나가 단계별로 몇 초 걸렸는지 모읍니다. stream()이 만들고 prepare()가 채웁니다.
+_timings: ContextVar[dict | None] = ContextVar("travel_timings", default=None)
 
 answer_prompt = ChatPromptTemplate.from_messages([
     (
@@ -230,7 +239,12 @@ def retrieve_for(plan, country_slugs, mode, top_k):
 @traceable(name="travel_prepare", run_type="chain")
 async def prepare(question, history, country, mode, top_k):
     history_text = format_history(history)
+    timings = _timings.get()
+    if timings is None:
+        timings = {}
+    started = time.perf_counter()
     plan = await make_plan(question, history_text)
+    timings["plan"] = time.perf_counter() - started
 
     unmatched = []
     unverified = []
@@ -278,9 +292,11 @@ async def prepare(question, history, country, mode, top_k):
         if plan.question_type == "passport_lost" and direct["answerable"]:
             direct["answer"] = f"{PASSPORT_LOST}\n\n{direct['answer']}"
 
+    started = time.perf_counter()
     documents = [] if refusal or direct else await asyncio.to_thread(
         retrieve_for, plan, country_slugs, mode, top_k
     )
+    timings["search"] = time.perf_counter() - started
 
     missing = missing_topics(question, documents) if documents else []
 
@@ -402,6 +418,11 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
     - abstain: 근거가 없어 답을 보류하는 경우
     - done: 출처 종류(fcdo/mofa), 실제로 인용한 문서 번호, 라이선스 문구
     """
+    # 질문 이해(plan), 검색(search), 답변 생성(generate)이 각각 몇 초 걸렸는지 서버 로그에 한 줄로 남깁니다.
+    timings = {}
+    _timings.set(timings)
+    started = time.perf_counter()
+
     documents, history_text, search_info, no_answer, direct = await prepare(
         question, history, country, mode, top_k
     )
@@ -409,6 +430,13 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
     yield {"event": "search", "data": search_info}
 
     def done(outcome, citations=(), license_text=LICENSE_NOTICE):
+        timings["total"] = time.perf_counter() - started
+        logger.info(
+            "travel timing %s outcome=%s source=%s",
+            " ".join(f"{name}={seconds:.2f}s" for name, seconds in timings.items()),
+            outcome,
+            search_info.get("source"),
+        )
         return {
             "event": "done",
             "data": {
@@ -443,11 +471,14 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
     # 표시 단어가 화면에 비치지 않게, 그 단어의 앞부분일 수 있는 끝자락은 붙잡아 둡니다.
     answer = ""
     sent = 0
+    generate_started = time.perf_counter()
     async for chunk in text_chain.astream({
         "history": history_text,
         "context": format_context(documents, search_info),
         "question": question,
     }):
+        if chunk and "first_token" not in timings:
+            timings["first_token"] = time.perf_counter() - generate_started
         answer += chunk
         if NO_ANSWER_MARK in answer:
             break
@@ -455,6 +486,7 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
         if safe > sent and answer[:safe].strip():
             yield {"event": "delta", "data": {"content": answer[sent:safe]}}
             sent = safe
+    timings["generate"] = time.perf_counter() - generate_started
 
     citations = cited_numbers(answer, len(documents))
     # 모델이 표시 단어 대신 "확인할 수 없습니다"라고 풀어 쓸 때가 있습니다.
