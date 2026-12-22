@@ -22,6 +22,8 @@ LICENSE_NOTICE = (
 NO_ANSWER = "제공된 여행 권고 문서에서 답변을 확인할 수 없습니다."
 NOT_FOUND = "참고한 공식 여행 안내에는 이 주제에 대해 따로 적힌 주의사항이 없어요."
 LIKELY_FINE = "특별히 문제 되는 규정은 없을 가능성이 높아요."
+# 문서가 다루지 않을 뿐 실제로는 엄격한 주제(음주운전 등)에 틀린 안심을 주지 않도록 덧붙입니다.
+CHECK_IF_SERIOUS = "다만 처벌이나 안전이 걸린 심각한 사안이라면 현지 법을 꼭 한 번 더 확인해 주세요."
 MORE_INFO = f"더 알아보고 싶다면 외교부 해외안전여행({mofa.SOURCE_URL})에서 한 번 더 확인할 수 있어요."
 UNKNOWN_COUNTRY = "여행 권고 문서에서 찾을 수 없는 나라입니다: {names}"
 COUNTRY_UNVERIFIED = (
@@ -317,7 +319,7 @@ def not_found_message(notices) -> str:
     전자담배·마약의 고정 안내(notices)나 상비약 성분 안내(ingredients)가 함께 나갈 때는
     "문제 되는 규정은 없을 가능성이 높아요"가 그 안내와 어긋나므로 뺍니다.
     """
-    sentences = [NOT_FOUND, MORE_INFO] if notices else [NOT_FOUND, LIKELY_FINE, MORE_INFO]
+    sentences = [NOT_FOUND, MORE_INFO] if notices else [NOT_FOUND, LIKELY_FINE, CHECK_IF_SERIOUS, MORE_INFO]
     return " ".join(sentences)
 
 

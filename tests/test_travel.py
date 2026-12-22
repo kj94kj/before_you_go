@@ -558,5 +558,7 @@ def test_1949_permit_rejected_only_when_document_says_so():
 
 def test_not_found_message_does_not_contradict_risk_notice():
     assert generation.LIKELY_FINE in generation.not_found_message([])
+    # 안심시키는 문장 뒤에는 심각한 사안이면 다시 확인하라는 말이 따라옵니다.
+    assert generation.CHECK_IF_SERIOUS in generation.not_found_message([])
     # 전자담배처럼 처벌 위험 안내가 함께 나가면 "문제 없을 가능성이 높다"고 말하지 않습니다.
     assert generation.LIKELY_FINE not in generation.not_found_message(["처벌 안내"])
