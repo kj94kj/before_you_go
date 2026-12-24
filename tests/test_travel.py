@@ -575,6 +575,36 @@ def test_staged_topic_only_for_tobacco_and_alcohol_buttons(monkeypatch):
     assert not ALCOHOL_WORDS.search("Drinking water is safe.")
 
 
+def test_translation_checks_and_lookup(monkeypatch):
+    from services.travel import translation
+
+    english = "It is illegal to drink in public between 10:30pm and 7am. You can get a fine of 5,000 baht."
+    good = "밤 10시 30분부터 아침 7시 사이에 공공장소에서 술을 마시는 것은 불법입니다.\n5000바트의 벌금을 받을 수 있습니다."
+    assert translation.problems(english, good) == []
+    assert "english" in translation.problems(english, english)
+    assert translation.problems(english, "공공장소에서 술을 마시는 것은 불법입니다. 벌금을 받을 수 있습니다.")[0].startswith("numbers:")
+    assert "term" in translation.problems("Vapes are banned.", "Vapes 는 금지입니다. 이 물건은 반입할 수 없습니다.")
+    assert translation.AMBIGUOUS_NOT_OR.search("not leaving drinks unattended or asking a trusted friend")
+    assert not translation.AMBIGUOUS_NOT_OR.search("Do not drink or smoke in public.")
+
+    doc = Document(page_content="Singapore - Laws - Alcohol\n" + english, metadata={"chunk_id": "a"})
+    saved = {"a": {"ko": good, "source_hash": translation.source_hash(doc.page_content)}}
+    monkeypatch.setattr(translation, "load", lambda: saved)
+    assert translation.korean_for(doc) == good
+    # 검사에 걸려 번역을 저장하지 않은 문단은 영어 원문을 씁니다.
+    saved["b"] = {"source_hash": translation.source_hash(doc.page_content), "problems": ["numbers:2"]}
+    rejected = Document(page_content=doc.page_content, metadata={"chunk_id": "b"})
+    assert translation.korean_for(rejected) is None
+    assert generation.text_for_llm(rejected, set()) == doc.page_content
+    # LLM에는 머리글 + 한국어 번역이 넘어갑니다.
+    assert generation.text_for_llm(doc, set()) == "Singapore - Laws - Alcohol\n" + good
+    # 원문이 바뀌었거나 꺼 두면 영어 원문을 씁니다.
+    changed = Document(page_content="Singapore - Laws - Alcohol\nNew text.", metadata={"chunk_id": "a"})
+    assert translation.korean_for(changed) is None
+    monkeypatch.setenv("TRAVEL_USE_TRANSLATION", "off")
+    assert translation.korean_for(doc) is None
+
+
 def test_staged_retrieve_keeps_only_topic_paragraphs(monkeypatch):
     from services.travel.guide import STAGED
 

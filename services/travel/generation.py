@@ -10,7 +10,7 @@ from langchain_openai import ChatOpenAI
 from langsmith import traceable
 
 from schemas.rag import RagTurn
-from services.travel import driving_license, mofa
+from services.travel import driving_license, mofa, translation
 from services.travel.country_names import display_name, mentioned, territory_notices
 from services.travel.guide import MISSING_NOTE, TOPIC_ABSENT, missing_topics, notices_for, staged_topic
 from services.travel.ingredients import ingredient_notes
@@ -99,7 +99,7 @@ answer_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
         "당신은 해외여행자가 현지 법과 주의사항을 미리 알 수 있게 돕는 AI입니다.\n"
-        "오직 아래 참고 문서(영국 FCDO 해외여행 권고, 영어)만 사실의 근거로 사용하고, 한국어로 답하세요.\n"
+        "오직 아래 참고 문서(영국 FCDO 해외여행 권고. 영어 원문이거나 그 한국어 번역)만 사실의 근거로 사용하고, 한국어로 답하세요.\n"
         "- 벌금 액수, 금지 품목, 처벌 수준처럼 구체적인 내용은 문서에 있는 그대로 옮기세요. 추측하지 마세요.\n"
         "- 문서에 불법이거나 처벌이 크다고 적힌 행동은 강조하되, 문서의 표현 수준을 바꾸지 마세요 "
         "('허가가 필요하다', '규제된다'를 '불법'이라고 쓰지 않기).\n"
@@ -177,6 +177,10 @@ def drop_uk_only(text: str) -> str:
 
 
 def text_for_llm(doc, license_slugs) -> str:
+    # 미리 번역해 둔 문단(담배·술·마약)은 한국어 번역을 넘깁니다. 검색과 화면의 출처는 영어 원문 그대로입니다.
+    korean = translation.korean_for(doc)
+    if korean:
+        return doc.page_content.split("\n", 1)[0] + "\n" + korean
     text = drop_uk_only(doc.page_content)
     if doc.metadata.get("country_slug") in license_slugs and not doc.metadata.get("korean_license"):
         text = driving_license.drop_uk_license(text)
