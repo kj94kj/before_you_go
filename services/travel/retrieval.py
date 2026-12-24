@@ -272,3 +272,66 @@ def retrieve(
     for row in zip_longest(*per_country):
         merged.extend(doc for doc in row if doc is not None)
     return merged[:top_k]
+
+
+# 단계 검색에서 검색어 하나가 살펴보는 문단 수와, 그 가운데 받는 문단 수.
+STAGE_CANDIDATES = 10
+STAGE_KEEP = 3
+# 검색어로 하나도 못 찾았을 때 문서 전체에서 단어로 찾아 받는 문단 수.
+SCAN_KEEP = 5
+
+
+def scan_documents(words: re.Pattern, country_slug: str, limit: int = SCAN_KEEP) -> list[Document]:
+    """그 나라 문서 전체에서 주제 단어가 든 문단. 단어가 많이 나오는 문단부터."""
+    counted = [
+        (len(words.findall(doc.page_content)), doc)
+        for doc in load_all_documents() if doc.metadata["country_slug"] == country_slug
+    ]
+    matched = sorted((item for item in counted if item[0]), key=lambda item: -item[0])
+    return [doc for _, doc in matched[:limit]]
+
+
+# 주제 단어가 한 구절에만 스치듯 나오는 문단을 거릅니다. 술 버튼에 운전 문단 전체(음주운전 한 문장)와
+# 성폭행 문단("피해자가 술을 마신 경우")이 들어왔습니다. 소제목에 주제 단어가 있거나,
+# 본문에서 주제 단어가 차지하는 비율이 TOPIC_DENSITY 이상인 문단만 받습니다.
+# 기준값: 받아야 하는 인도 Goa(40단어에 1번), 태국 Images on social media(31단어에 1번)와
+# 버려야 하는 일본 Road travel·아랍에미리트 Sexual assault(123단어에 1번), 싱가포르 Road travel(165단어에 1번) 사이.
+TOPIC_DENSITY = 1 / 50
+
+
+def on_topic(words: re.Pattern, doc: Document) -> bool:
+    if words.search(doc.metadata.get("section", "")):
+        return True
+    body = doc.page_content.split("\n", 1)[-1]
+    count = len(words.findall(body))
+    return count > 0 and count / max(len(body.split()), 1) >= TOPIC_DENSITY
+
+
+@traceable(name="travel_staged_retrieve", run_type="retriever")
+def staged_retrieve(staged: dict, country_slugs: list[str], mode: str = "hybrid") -> tuple[list[Document], list[dict]]:
+    """버튼 질문용 단계 검색 (guide.STAGED). 문단 목록과, 단계마다 무엇을 받았는지의 기록을 돌려줍니다.
+
+    검색어 1·2·3을 모두 검색해서 주제 단어가 든 문단만 단계마다 STAGE_KEEP개까지 받습니다 (앞 단계가 우선, 중복 제거).
+    세 검색에서 하나도 못 받은 나라만 문서 전체를 단어로 훑습니다.
+    """
+    words = staged["words"]
+    documents = []
+    stages = []
+    seen = set()
+    for slug in country_slugs:
+        found = 0
+        for number, query in enumerate(staged["queries"], start=1):
+            candidates = retrieve(query, [slug], mode, STAGE_CANDIDATES)
+            kept = [
+                doc for doc in candidates
+                if doc.metadata["chunk_id"] not in seen and on_topic(words, doc)
+            ][:STAGE_KEEP]
+            seen.update(doc.metadata["chunk_id"] for doc in kept)
+            documents.extend(kept)
+            found += len(kept)
+            stages.append({"country": slug, "stage": number, "sections": [doc.metadata["section"] for doc in kept]})
+        if not found:
+            kept = scan_documents(words, slug)
+            documents.extend(kept)
+            stages.append({"country": slug, "stage": "scan", "sections": [doc.metadata["section"] for doc in kept]})
+    return documents, stages

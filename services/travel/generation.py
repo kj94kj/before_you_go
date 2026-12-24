@@ -12,10 +12,10 @@ from langsmith import traceable
 from schemas.rag import RagTurn
 from services.travel import driving_license, mofa
 from services.travel.country_names import display_name, mentioned, territory_notices
-from services.travel.guide import MISSING_NOTE, missing_topics, notices_for
+from services.travel.guide import MISSING_NOTE, TOPIC_ABSENT, missing_topics, notices_for, staged_topic
 from services.travel.ingredients import ingredient_notes
 from services.travel.limits import usage_tracker
-from services.travel.retrieval import EXTRA_DOCUMENTS, make_plan, resolve_country_slugs, retrieve
+from services.travel.retrieval import EXTRA_DOCUMENTS, make_plan, resolve_country_slugs, retrieve, staged_retrieve
 
 
 LICENSE_NOTICE = (
@@ -293,9 +293,24 @@ async def prepare(question, history, country, mode, top_k):
             direct["answer"] = f"{PASSPORT_LOST}\n\n{direct['answer']}"
 
     started = time.perf_counter()
-    documents = [] if refusal or direct else await asyncio.to_thread(
-        retrieve_for, plan, country_slugs, mode, top_k
-    )
+    # 담배·술 버튼 질문은 미리 정한 검색어로 단계 검색을 합니다 (guide.STAGED).
+    staged = None if refusal or direct else staged_topic(question)
+    stages = []
+    if staged:
+        documents, stages = await asyncio.to_thread(staged_retrieve, staged, country_slugs, mode)
+        if not documents:
+            # 문서 전체를 훑고도 없으면 LLM에 넘기지 않습니다. 관계없는 문단을 주면 지어내서 답했습니다 (대만 담배).
+            refusal = " ".join([
+                TOPIC_ABSENT.format(
+                    country=", ".join(display_name(slug) for slug in country_slugs), topic=staged["name"]
+                ),
+                MORE_INFO,
+            ])
+            outcome = "abstain"
+    else:
+        documents = [] if refusal or direct else await asyncio.to_thread(
+            retrieve_for, plan, country_slugs, mode, top_k
+        )
     timings["search"] = time.perf_counter() - started
 
     missing = missing_topics(question, documents) if documents else []
@@ -319,12 +334,14 @@ async def prepare(question, history, country, mode, top_k):
         "notices": territory_notices(question, country_slugs)
         + embassy_notices("other" if direct else plan.question_type, country_slugs)
         + notices_for(
-            question, missing, unlisted=[slug for slug in country_slugs if slug not in licensed]
+            question, unlisted=[slug for slug in country_slugs if slug not in licensed]
         ) if country_slugs else [],
         # 상비약 질문이면 이 나라 문서에 이름이 적힌 약 성분. 화면은 답변보다 먼저 보여 줍니다.
         "ingredients": [] if direct else ingredient_notes(question, country_slugs),
         "missing_topics": missing,
-        "english_query": plan.query,
+        "english_query": " | ".join(staged["queries"]) if staged else plan.query,
+        # 단계 검색을 했으면 단계마다 받은 문단 제목 (확인용)
+        "stages": stages,
         "unmatched_countries": unmatched,
         "unverified_countries": unverified,
         "inherited_country": inherited,
@@ -393,8 +410,8 @@ def cited_numbers(text: str, count: int) -> list[int]:
 def not_found_message(notices) -> str:
     """나라는 찾았고 그 나라 문서도 검색했지만 답이 없을 때의 안내.
 
-    전자담배·마약의 고정 안내(notices)나 상비약 성분 안내(ingredients)가 함께 나갈 때는
-    "문제 되는 규정은 없을 가능성이 높아요"가 그 안내와 어긋나므로 뺍니다.
+    마약의 고정 안내(notices)나 상비약 성분 안내(ingredients)가 함께 나갈 때, 그리고 전자담배처럼
+    질문이 묻는 주제가 검색된 문서에 없을 때(missing_topics)는 "문제 되는 규정은 없을 가능성이 높아요"를 뺍니다.
     """
     sentences = [NOT_FOUND, MORE_INFO] if notices else [NOT_FOUND, LIKELY_FINE, CHECK_IF_SERIOUS, MORE_INFO]
     return " ".join(sentences)
@@ -496,7 +513,7 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
     if NO_ANSWER_MARK in answer or not answer.strip() or refused:
         # 이미 일부를 보냈더라도 화면은 abstain 안내로 바꿔 보여 줍니다.
         yield {"event": "abstain", "data": {"message": not_found_message(
-            search_info.get("notices") or search_info.get("ingredients")
+            search_info.get("notices") or search_info.get("ingredients") or search_info.get("missing_topics")
         )}}
         yield done("abstain")
         return

@@ -3,8 +3,17 @@
 화면(GET /travel/guide)과 평가셋(travel_eval_cases.py)이 같은 질문 문구를 쓰도록 여기 한 곳에 둡니다.
 세부 키워드(keywords)는 화면에만 보여 주고 질문 문구에는 넣지 않습니다. "(사원 복장, 라마단, 껌·무단횡단)"처럼
 질문에 나열하면, 답변 LLM이 문서에 없는 항목까지 하나씩 지어내서 답했습니다(예: "태국에서는 껌을 씹는 것이 불법").
+
+질문 문구를 "~와 관련해 알아야 할 것"처럼 넓게 바꿔 비교해 보았습니다 (data/guide_wording_compare.json).
+영어 검색어는 넓어지지 않았고, 답변만 흐려졌습니다 (대만 담배: 문서에 없는 흡연 규정을 지어냄,
+태국 술: 메탄올 경고가 빠지고 흡연 내용이 섞임). 그래서 무엇을 묻는지 분명한 문구를 씁니다.
+마약만 넓은 문구가 문단을 하나씩 더 찾아서 그대로 두었고, 이전 문구는 NARROW_QUESTIONS 에 있습니다
+(환경변수 TRAVEL_GUIDE_WORDING=narrow 로 되돌립니다).
 """
+import os
 import re
+
+from dotenv import load_dotenv
 
 from services.travel.driving_license import DRIVING_WORDS, convention_1968
 from services.travel.country_names import display_name
@@ -44,7 +53,7 @@ TOPICS = [
         "id": "drugs",
         "title": "마약·대마",
         "keywords": ["대마", "마약 처벌", "현지 합법이어도 한국 기준 처벌"],
-        "question": "{country}의 마약·대마 규정과 처벌",
+        "question": "{country}에서 마약·대마와 관련해 알아야 할 것",
     },
     {
         "id": "driving",
@@ -71,6 +80,17 @@ TOPICS = [
         "question": "{country}의 치안과 관광객 대상 사기, 위험 지역",
     },
 ]
+
+# 넓은 문구를 쓰는 주제의 이전 문구입니다.
+NARROW_QUESTIONS = {
+    "drugs": "{country}의 마약·대마 규정과 처벌",
+}
+
+# 되돌리기: .env 나 서버 환경변수에 TRAVEL_GUIDE_WORDING=narrow 를 넣고 서버를 다시 켭니다.
+load_dotenv()
+if os.getenv("TRAVEL_GUIDE_WORDING", "broad").strip().lower() == "narrow":
+    for _topic in TOPICS:
+        _topic["question"] = NARROW_QUESTIONS.get(_topic["id"], _topic["question"])
 
 # 첫 화면에서 바로 고를 수 있는 나라. 그 밖의 나라는 직접 적습니다.
 COUNTRIES = ["일본", "태국", "베트남", "대만", "홍콩", "싱가포르", "라오스", "캄보디아", "인도", "호주", "멕시코"]
@@ -117,7 +137,7 @@ NOTICES = [
 ]
 
 
-def notices_for(question: str, missing: list[str] = (), unlisted: list[str] | None = None) -> list[str]:
+def notices_for(question: str, unlisted: list[str] | None = None) -> list[str]:
     """unlisted: 물어본 나라 가운데 한국 면허 표에 없는 나라. 빈 목록이면 운전 안내를 붙이지 않습니다."""
     notices = []
     for words, text in NOTICES:
@@ -127,8 +147,6 @@ def notices_for(question: str, missing: list[str] = (), unlisted: list[str] | No
             notices.extend(driving_notices(unlisted))
             continue
         notices.append(text)
-    if VAPE in missing:
-        notices.append(VAPE_MISSING_NOTICE)
     return notices
 
 
@@ -175,11 +193,67 @@ MISSING_NOTE = (
     "이 주제는 '{topics}에 대한 내용은 이 문서에서 확인할 수 없습니다' 한 문장만 쓰고, 허용·금지 여부를 추측하지 마세요. "
     "질문의 나머지 부분에 답할 내용이 참고 문서에 있으면 그 부분은 평소처럼 인용 번호와 함께 답하세요."
 )
-VAPE_MISSING_NOTICE = (
-    "영국 FCDO 문서에서 이 나라의 전자담배 규정을 찾지 못했습니다. 문서에 없다고 해서 허용된다는 뜻은 아닙니다. "
-    "전자담배는 반입이나 사용만으로 처벌하는 나라가 많으니, 출발 전에 "
-    f"외교부 해외안전여행({SOURCE_URL})에서 확인하세요."
+# 전자담배가 문서에 없을 때 따로 띄우던 "함께 확인할 점" 상자는 없앴습니다. 보류 안내와 같은 말이 두 번 나왔고,
+# 답변이 나올 때는 위 MISSING_NOTE 때문에 답변 글 안에 "확인할 수 없습니다" 한 문장이 이미 들어갑니다.
+
+
+# ── 담배·술 버튼의 단계 검색 ────────────────────────────────────────────
+# 버튼 질문은 한 주제를 넓게 묻는데, LLM이 만든 영어 검색어 하나로는 그 주제의 문단을 놓쳤습니다.
+# (일본 담배: 검색어가 "tobacco vaping e-cigarettes"라서 "Smoking in public places" 문단 대신 약·예방접종 문단이 뽑힘)
+# 그래서 버튼마다 검색어를 미리 정해 두고 차례로 모두 검색합니다. 검색어는 FCDO 문서의 실제 소제목에서 골랐습니다.
+# 각 검색에서 주제 단어(words)가 실제로 들어 있는 문단만 받고, 하나도 없으면 그 나라 문서 전체에서 단어로 찾습니다.
+# 그래도 없으면 LLM에 넘기지 않고 "문서에 없음"으로 답합니다 (retrieval.staged_retrieve, generation.prepare).
+# 담배와 전자담배는 한 주제로 봅니다. 담배를 묻는 사람은 전자담배 규정도 알아야 하기 때문입니다.
+# "smoke"만으로는 연무(smoke haze)나 산불 연기("Smoke can accumulate", 호주 Bushfires) 문단이 걸려서 뺐습니다.
+# 흡연 문단에는 smoking 이 함께 나옵니다.
+TOBACCO_WORDS = re.compile(
+    r"smoking|smokers?\b|tobacco|cigar|\bvap(e|es|ing)\b|vaporis|vaporiz"
+    r"|e-cigarette|shisha",
+    re.IGNORECASE,
 )
+# "drink"만으로는 "drinking water"(수돗물) 문단이 걸려서 술을 뜻하는 표현만 씁니다.
+ALCOHOL_WORDS = re.compile(
+    r"alcohol|liquor|methanol|drink[- ]spiking|spiked\s+drinks?|drinking\s+age|\bdrunk", re.IGNORECASE
+)
+STAGED = {
+    "vape": {
+        "name": "담배·전자담배",
+        "words": TOBACCO_WORDS,
+        "queries": [
+            # 1) 전자담배 금지·반입  2) 흡연 금지 구역과 벌금·과태료  3) 담배 반입 한도
+            "e-cigarettes vapes vaping heated tobacco ban illegal to bring possess use",
+            "smoking ban smoking in public places designated areas fine penalty",
+            "taking cigarettes tobacco into the country customs allowance",
+        ],
+    },
+    "alcohol": {
+        "name": "술",
+        "words": ALCOHOL_WORDS,
+        "queries": [
+            # 1) 음주 법과 벌금·과태료  2) 판매 시간·금주일·지역 제한  3) 술 관련 안전
+            "alcohol laws and bans drinking in public legal drinking age fine penalty arrest",
+            "alcohol sale restricted hours dry days Ramadan licence prohibited states",
+            "methanol poisoning drink spiking counterfeit alcohol",
+        ],
+    },
+}
+TOPIC_ABSENT = "참고한 공식 여행 안내의 {country} 문서 전체를 확인했지만 {topic}에 대해 적힌 내용이 없어요."
+
+
+def staged_topic(question: str) -> dict | None:
+    """담배·술 버튼이 보낸 질문이면 그 주제의 단계 검색 설정. 직접 쓴 질문은 None (기존 검색 그대로).
+
+    끄기: 환경변수 TRAVEL_STAGED_SEARCH=off
+    """
+    if os.getenv("TRAVEL_STAGED_SEARCH", "on").strip().lower() == "off":
+        return None
+    for topic in TOPICS:
+        if topic["id"] not in STAGED:
+            continue
+        wordings = [topic["question"], NARROW_QUESTIONS.get(topic["id"], topic["question"])]
+        if any(question.strip().endswith(wording.replace("{country}", "")) for wording in wordings):
+            return STAGED[topic["id"]]
+    return None
 
 
 def missing_topics(question: str, documents) -> list[str]:

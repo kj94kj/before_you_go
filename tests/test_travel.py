@@ -540,6 +540,7 @@ def test_display_name_can_be_asked_again():
 
 def test_missing_topics_flags_what_documents_do_not_cover():
     from services.travel.guide import VAPE, missing_topics, notices_for, question_for
+    from services.travel.generation import LIKELY_FINE, not_found_message
 
     tobacco_only = [Document(page_content="You can bring 200 cigarettes.", metadata={})]
     vape_document = [Document(page_content="Vapes and e-cigarettes are banned.", metadata={})]
@@ -549,7 +550,76 @@ def test_missing_topics_flags_what_documents_do_not_cover():
     assert missing_topics(question, vape_document) == []
     # '기술', '예술'의 술은 술 질문이 아닙니다.
     assert missing_topics("일본 예술 공연 볼 때 주의할 점은?", tobacco_only) == []
-    assert "전자담배" in notices_for(question, [VAPE])[-1]
+    # 전자담배가 문서에 없을 때 따로 띄우던 상자는 없앴고, 보류 안내도 "문제없을 가능성"을 말하지 않습니다.
+    assert notices_for(question) == []
+    assert LIKELY_FINE not in not_found_message([VAPE])
+
+
+def test_staged_topic_only_for_tobacco_and_alcohol_buttons(monkeypatch):
+    from services.travel.guide import ALCOHOL_WORDS, STAGED, TOBACCO_WORDS, question_for, staged_topic
+
+    assert staged_topic(question_for("vape", "일본")) is STAGED["vape"]
+    assert staged_topic(question_for("alcohol", "태국")) is STAGED["alcohol"]
+    # 다른 버튼과 직접 쓴 질문은 기존 검색 그대로
+    assert staged_topic(question_for("drugs", "태국")) is None
+    assert staged_topic("일본에서 담배 피면 벌금 있어?") is None
+    monkeypatch.setenv("TRAVEL_STAGED_SEARCH", "off")
+    assert staged_topic(question_for("vape", "일본")) is None
+
+    assert TOBACCO_WORDS.search("Smoking is illegal on the streets of Tokyo.")
+    assert not TOBACCO_WORDS.search("Smoke can accumulate in valleys during bushfires.")
+    assert TOBACCO_WORDS.search("You cannot buy vapes in Vietnam.")
+    assert not TOBACCO_WORDS.search("seasonal regional smoke haze")
+    assert not TOBACCO_WORDS.search("Water can evaporate quickly.")
+    assert ALCOHOL_WORDS.search("Drink spiking happens in bars.")
+    assert not ALCOHOL_WORDS.search("Drinking water is safe.")
+
+
+def test_staged_retrieve_keeps_only_topic_paragraphs(monkeypatch):
+    from services.travel.guide import STAGED
+
+    def doc(chunk_id, text, slug="japan"):
+        return Document(page_content=text, metadata={"chunk_id": chunk_id, "section": chunk_id, "country_slug": slug})
+
+    smoking = doc("smoking", "Smoking is illegal on the streets of Tokyo.")
+    medication = doc("medication", "It is illegal to carry some medicines.")
+    results = {1: [medication], 2: [medication, smoking], 3: [smoking, medication]}
+    queries = STAGED["vape"]["queries"]
+    monkeypatch.setattr(
+        retrieval, "retrieve", lambda query, slugs, mode, top_k: results[queries.index(query) + 1]
+    )
+
+    documents, stages = retrieval.staged_retrieve(STAGED["vape"], ["japan"])
+    # 주제 단어가 없는 약 문단은 버리고, 같은 문단은 한 번만 받습니다.
+    assert documents == [smoking]
+    assert [stage["sections"] for stage in stages] == [[], ["smoking"], []]
+
+    # 세 검색에서 하나도 못 받으면 그 나라 문서 전체에서 단어로 찾습니다.
+    monkeypatch.setattr(retrieval, "retrieve", lambda query, slugs, mode, top_k: [medication])
+    monkeypatch.setattr(retrieval, "load_all_documents", lambda: (medication, smoking, doc("other", "Smoking ban.", "laos")))
+    documents, stages = retrieval.staged_retrieve(STAGED["vape"], ["japan"])
+    assert documents == [smoking] and stages[-1]["stage"] == "scan"
+
+    # 문서 전체에도 없으면 빈 목록 (generation.prepare 가 LLM 없이 "문서에 없음"으로 답합니다).
+    monkeypatch.setattr(retrieval, "load_all_documents", lambda: (medication,))
+    assert retrieval.staged_retrieve(STAGED["vape"], ["japan"])[0] == []
+
+
+def test_on_topic_drops_paragraphs_that_only_mention_the_topic():
+    from services.travel.guide import ALCOHOL_WORDS
+
+    def doc(section, body):
+        return Document(page_content=f"Japan travel advice - {section}\n{body}", metadata={"section": section})
+
+    # 운전 문단에 음주운전이 한 번 나오는 정도로는 술 문단으로 보지 않습니다.
+    driving = "You need an international driving permit to drive here. " * 13 + "Do not drive after drinking alcohol."
+    assert len(driving.split()) > 100
+    assert not retrieval.on_topic(ALCOHOL_WORDS, doc("Road travel", driving))
+    # 소제목이 술이면 본문 길이와 상관없이 받습니다.
+    assert retrieval.on_topic(ALCOHOL_WORDS, doc("Alcohol laws and bans", driving))
+    # 소제목은 지역 이름이어도 짧은 문단이 술 이야기면 받습니다.
+    assert retrieval.on_topic(ALCOHOL_WORDS, doc("Goa", "Drinking alcohol in public places is banned. You can be fined."))
+    assert not retrieval.on_topic(ALCOHOL_WORDS, doc("Goa", "Beaches can be crowded."))
 
 
 def test_ingredient_notes_state_what_was_checked():
