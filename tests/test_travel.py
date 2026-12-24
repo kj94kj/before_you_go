@@ -233,6 +233,25 @@ def test_question_type_decides_the_search_query():
         assert (water.query, water.extra_query) == ("drinking tap water Indonesia safety", None)
 
 
+def test_general_safety_keeps_query_when_topic_is_an_activity():
+    from services.travel.retrieval import HEALTH_DISASTER_QUERY, SAFETY_QUERY, SearchPlan
+
+    def plan(topic, question_type="general_safety"):
+        return SearchPlan(
+            countries=["Nepal"], country_mentions=[], specific_topic=topic, culture_overview=False,
+            question_type=question_type, english_query="safety trekking in Nepal",
+        )
+
+    # 활동을 짚은 안전 질문은 LLM 검색어를 그대로 쓰고, 건강·자연재해 문단은 그대로 덧붙입니다.
+    assert plan("trekking").query == "safety trekking in Nepal"
+    assert plan("trekking").extra_query == HEALTH_DISASTER_QUERY
+    # 주제가 없거나 '안전', '치안'을 뜻하는 말뿐이면 범죄 소제목 검색어입니다.
+    for topic in ("", "safety", "general safety", "crime", "travel safety"):
+        assert plan(topic).query == SAFETY_QUERY
+    # 치안 질문은 주제가 적혀 있어도 범죄 소제목 검색어입니다.
+    assert plan("pickpocketing", "crime").query == SAFETY_QUERY
+
+
 def test_general_safety_puts_crime_first_then_health_and_disasters():
     from langchain_core.documents import Document
     from services.travel.retrieval import HEALTH_DISASTER_QUERY, SAFETY_QUERY, SearchPlan

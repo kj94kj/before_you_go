@@ -71,7 +71,12 @@ class SearchPlan(BaseModel):
         if self.culture_overview and not self.specific_topic.strip():
             return CULTURE_QUERY
         # 치안과 넓은 안전 질문은 범죄 소제목을 먼저 찾습니다. 대상이 있는 안전 질문은 그 주제 그대로 찾습니다.
-        if self.question_type in ("crime", "general_safety"):
+        if self.question_type == "crime":
+            return SAFETY_QUERY
+        # 넓은 안전 질문이라도 LLM이 구체적인 주제(trekking, diving …)를 짚었으면 그 검색어를 그대로 씁니다.
+        # "네팔에서 혼자 트레킹해도 돼?"가 general_safety 로 분류되어 범죄 문단만 나왔고,
+        # "범죄 말고 트레킹 자체는?"이라고 다시 물어도 같은 검색어로 바뀌어 "Trekking in Nepal" 문단을 못 찾았습니다.
+        if self.question_type == "general_safety" and not self.has_activity_topic:
             return SAFETY_QUERY
         if OFF_VOCABULARY.search(self.english_query):
             # LLM 판정이 빗나가도 검색어에 문서에 없는 말이 남아 있으면 문서 표현으로 바꿉니다.
@@ -81,6 +86,12 @@ class SearchPlan(BaseModel):
         if PHOTO_WORDS.search(self.english_query):
             return f"{self.english_query} {PHOTO_QUERY}"
         return self.english_query
+
+    @property
+    def has_activity_topic(self) -> bool:
+        """specific_topic 이 '안전', '치안'을 뜻하는 말이 아니라 활동이나 물건 같은 구체적인 주제인지."""
+        topic = self.specific_topic.strip().lower()
+        return bool(topic) and not GENERIC_SAFETY_TOPIC.search(topic)
 
     @property
     def extra_query(self) -> str | None:
@@ -150,6 +161,8 @@ SAFETY_QUERY = (
     "crime street crime robbery theft pickpocketing bag snatching scams violent crime "
     "protecting yourself and your belongings kidnapping terrorism"
 )
+# LLM이 "멕시코 안전해?"의 specific_topic 에 safety, crime 같은 말을 적을 때가 있습니다. 이런 말은 주제로 치지 않습니다.
+GENERIC_SAFETY_TOPIC = re.compile(r"^(general |overall |public |personal |travel |tourist )*(safety|security|safe|crime|danger|risks?)$")
 # 넓은 안전 질문("멕시코 안전해?")은 범죄 문단을 먼저 찾고, 이 검색어로 건강·자연재해 문단을 덧붙입니다.
 HEALTH_DISASTER_QUERY = (
     "vaccine recommendations and health risks healthcare medical treatment "
