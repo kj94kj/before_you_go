@@ -11,6 +11,8 @@ from langchain_openai import OpenAIEmbeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
 from langchain_postgres.v2.indexes import HNSWIndex
 
+from services.travel.once import once
+
 
 load_dotenv()
 
@@ -39,7 +41,8 @@ def init_table(overwrite: bool = False):
     )
 
 
-@lru_cache(maxsize=1)
+# 서버 시작 때의 준비(warmup.py)와 첫 질문이 겹쳐도 한 번만 연결합니다.
+@once
 def get_travel_store():
     return PGVectorStore.create_sync(
         engine=get_engine(),

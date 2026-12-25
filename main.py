@@ -10,6 +10,7 @@ load_dotenv()
 
 from database import Base, engine
 from routers import travel
+from services.travel import warmup
 
 
 def env_flag(name: str, default: bool) -> bool:
@@ -28,6 +29,8 @@ if not travel_logger.handlers:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    # 첫 질문에서만 하던 준비(문단 나누기, 문서 DB 연결)를 뒤에서 미리 합니다. 기다리지 않고 바로 포트를 엽니다.
+    warmup.start()
 
     yield
 

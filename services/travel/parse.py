@@ -15,6 +15,7 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from services.travel.fetch import DATA_DIR
+from services.travel.once import once
 
 
 SITE = "https://www.gov.uk"
@@ -113,7 +114,8 @@ def load_country_files(only: list[str] | None = None) -> list[Path]:
     ]
 
 
-@lru_cache(maxsize=1)
+# 서버 시작 때의 준비(warmup.py)와 첫 질문이 겹쳐도 한 번만 읽습니다.
+@once
 def load_all_documents() -> tuple[Document, ...]:
     documents = []
     for path in load_country_files():
