@@ -494,31 +494,14 @@ a {
   font-weight: 600;
 }
 
-/* ① 나라 고르기, ② 궁금한 주제 고르기 */
-.guide h3.step {
-  color: var(--text);
-  font-size: 1rem;
-}
-
-.guide h3.step + .guide-country {
-  margin-bottom: 20px;
-}
-
-.guide h3.step span {
-  margin-left: 6px;
-  color: var(--muted);
-  font-size: 0.85rem;
-  font-weight: 400;
-}
-
-.welcome h2 + .guide {
-  margin-top: 18px;
-}
-
-.welcome p.guide-more {
-  margin: 12px 0 0;
-  font-size: 0.88rem;
+.welcome p.intro {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
   max-width: none;
+}
+
+.welcome p.intro + .guide {
+  margin-top: 18px;
 }
 
 .guide-country {
@@ -526,6 +509,7 @@ a {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  margin-bottom: 20px;
 }
 
 .guide-country label {

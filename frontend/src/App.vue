@@ -248,15 +248,17 @@ function onKeydown(event) {
     <main ref="listEl" class="messages">
       <section v-if="!messages.length" class="welcome">
         <h2>어느 나라로 떠나시나요?</h2>
+        <p class="intro">떠나기 전에 주의할 점을 미리 확인해 보세요.</p>
+        <p class="intro">나라와 주제를 고르거나 직접 질문해 주세요.</p>
         <section v-if="guide" class="guide" aria-label="추천 질문">
-          <h3 class="step">① 나라 고르기</h3>
           <div class="guide-country">
             <label for="guide-country">나라</label>
             <input
               id="guide-country"
               v-model="guideCountry"
               type="text"
-              placeholder="예: 태국"
+              placeholder="직접 입력"
+              aria-label="나라 직접 입력"
               autocomplete="off"
               @keydown.enter.prevent="onCountryEnter"
             />
@@ -279,22 +281,16 @@ function onKeydown(event) {
             <template v-if="guideTopic && guideCountry.trim()">
               Enter나 질문하기를 누르면 {{ guideCountry.trim() }}의 {{ guideTopic.title }} 질문을 보냅니다.
             </template>
-            <template v-else-if="guideTopic">'{{ guideTopic.title }}' 다음으로 나라를 고르거나 적어 주세요.</template>
-            <template v-else-if="guideCountry.trim()">
-              '{{ guideCountry.trim() }}' 다음으로 아래에서 궁금한 주제를 골라 주세요.
-            </template>
+            <template v-else-if="guideTopic">다음으로 나라를 고르거나 적어 주세요.</template>
+            <template v-else-if="guideCountry.trim()">다음으로 궁금한 주제를 골라 주세요.</template>
           </p>
-          <h3 class="step">
-            ② 궁금한 주제 고르기
-            <span>여행자가 자주 문제 되는 {{ guide.topics.length }}가지</span>
-          </h3>
+          <h3>미리 알아 두면 좋은 {{ guide.topics.length }}가지 주제</h3>
           <div class="topics">
             <button v-for="topic in guide.topics" :key="topic.id" class="topic" :class="{ active: guideTopic?.id === topic.id }" :aria-pressed="guideTopic?.id === topic.id" type="button" @click="pickTopic(topic)">
               <strong>{{ guideCountry.trim() ? `${guideCountry.trim()}의 ${topic.title}` : topic.title }}</strong>
               <span>{{ topic.keywords.join(' · ') }}</span>
             </button>
           </div>
-          <p class="guide-more">원하는 질문이 없으면 아래 입력창에 직접 물어보세요.</p>
         </section>
       </section>
 
