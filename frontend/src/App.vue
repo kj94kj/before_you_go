@@ -62,8 +62,14 @@ function onCountryEnter(event) {
 }
 
 function askTopic(topic, country) {
-  send(topic.question.replace('{country}', country), 'suggested')
+  send(topic.question.replace('{country}', country), 'suggested', topic.id)
 }
+
+// "더 물어보기"에서는 방금 물어본 주제만 뺍니다. 직접 입력한 질문 뒤에는 전부 보여 줍니다.
+const followupTopics = computed(() => {
+  const lastQuestion = messages.value.findLast((m) => m.role === 'user')
+  return (guide.value?.topics || []).filter((topic) => topic.id !== lastQuestion?.topicId)
+})
 
 function loadMessages() {
   try {
@@ -108,7 +114,8 @@ async function scrollToBottom() {
 }
 
 // inputType: 직접 입력(typed)인지 추천 질문 클릭(suggested)인지. 서버 로그에서 구분하는 데만 씁니다.
-async function send(text, inputType = 'typed') {
+// topicId: 추천 질문일 때 고른 주제. "더 물어보기"에서 방금 물은 주제를 빼는 데만 씁니다.
+async function send(text, inputType = 'typed', topicId = null) {
   const question = (text ?? draft.value).trim()
   if (!question || busy.value) return
 
@@ -116,7 +123,7 @@ async function send(text, inputType = 'typed') {
   draft.value = ''
   busy.value = true
 
-  messages.value.push({ id: nextId++, role: 'user', text: question, inputType })
+  messages.value.push({ id: nextId++, role: 'user', text: question, inputType, topicId })
   const answer = reactive({
     id: nextId++,
     role: 'assistant',
@@ -207,7 +214,7 @@ function retry(message) {
   if (!question || busy.value) return
   // 실패한 질문과 오류 안내를 지우고 같은 질문을 다시 보냅니다.
   messages.value.splice(index - 1, 2)
-  send(question.text, question.inputType)
+  send(question.text, question.inputType, question.topicId)
 }
 
 function reset() {
@@ -241,12 +248,8 @@ function onKeydown(event) {
     <main ref="listEl" class="messages">
       <section v-if="!messages.length" class="welcome">
         <h2>어느 나라로 떠나시나요?</h2>
-        <p>
-          나라 이름과 함께 궁금한 점을 물어보세요. 영국 외교부(FCDO) 여행 권고를 근거로 답하고,
-          비자·대사관·여행경보는 대한민국 외교부 자료로 답합니다.
-        </p>
-        <section v-if="guide" class="guide" aria-labelledby="guide-title">
-          <h3 id="guide-title">여행자가 자주 문제 되는 8가지</h3>
+        <section v-if="guide" class="guide" aria-label="추천 질문">
+          <h3 class="step">① 나라 고르기</h3>
           <div class="guide-country">
             <label for="guide-country">나라</label>
             <input
@@ -272,7 +275,7 @@ function onKeydown(event) {
               {{ name }}
             </button>
           </div>
-          <p class="guide-hint" :class="{ waiting: guideTopic || guideCountry.trim() }" role="status">
+          <p v-if="guideTopic || guideCountry.trim()" class="guide-hint waiting" role="status">
             <template v-if="guideTopic && guideCountry.trim()">
               Enter나 질문하기를 누르면 {{ guideCountry.trim() }}의 {{ guideTopic.title }} 질문을 보냅니다.
             </template>
@@ -280,14 +283,18 @@ function onKeydown(event) {
             <template v-else-if="guideCountry.trim()">
               '{{ guideCountry.trim() }}' 다음으로 아래에서 궁금한 주제를 골라 주세요.
             </template>
-            <template v-else>나라와 질문을 골라 주시거나, 아래 입력창에 직접 질문하세요. 어느 쪽을 먼저 골라도 됩니다.</template>
           </p>
+          <h3 class="step">
+            ② 궁금한 주제 고르기
+            <span>여행자가 자주 문제 되는 {{ guide.topics.length }}가지</span>
+          </h3>
           <div class="topics">
             <button v-for="topic in guide.topics" :key="topic.id" class="topic" :class="{ active: guideTopic?.id === topic.id }" :aria-pressed="guideTopic?.id === topic.id" type="button" @click="pickTopic(topic)">
               <strong>{{ guideCountry.trim() ? `${guideCountry.trim()}의 ${topic.title}` : topic.title }}</strong>
               <span>{{ topic.keywords.join(' · ') }}</span>
             </button>
           </div>
+          <p class="guide-more">원하는 질문이 없으면 아래 입력창에 직접 물어보세요.</p>
         </section>
       </section>
 
@@ -304,7 +311,7 @@ function onKeydown(event) {
       <div v-if="guide && messages.length && activeCountry && !busy" class="followups">
         <span class="followups-label">{{ activeCountry }} 더 물어보기</span>
         <button
-          v-for="topic in guide.topics"
+          v-for="topic in followupTopics"
           :key="topic.id"
           class="chip"
           type="button"
@@ -328,6 +335,7 @@ function onKeydown(event) {
         <button v-else class="send" type="submit" :disabled="!draft.trim()">보내기</button>
       </form>
       <p class="disclaimer">
+        영국 외교부(FCDO) 여행 권고를 근거로 답하고, 비자·대사관·여행경보는 대한민국 외교부 자료로 답합니다.
         참고용 안내이며 법률 자문이 아닙니다. 출발 전 각국 정부의 공식 안내를 다시 확인하세요.
       </p>
     </footer>
