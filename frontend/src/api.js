@@ -73,8 +73,16 @@ function requestHeaders() {
 // 보이지 않는 사람 확인을 거쳐 토큰을 받습니다. 대부분 클릭 없이 끝나고, 필요할 때만 오른쪽 아래에 확인 상자가 뜹니다.
 // 확인이 한 번 실패해도 Turnstile이 스스로 다시 시도하므로 바로 포기하지 않고 이 시간까지 기다립니다.
 const HUMAN_CHECK_TIMEOUT_MS = 30_000
+// 토큰을 받지 못한 이유. 서버가 사람 확인 실패(403)를 돌려주면 안내 문구 뒤에 붙여, 개발자 도구 없이도 원인이 보이게 합니다.
+const HUMAN_CHECK_PROBLEMS = {
+  no_key: '화면에 사람 확인 키(VITE_TURNSTILE_SITE_KEY)가 없이 빌드되었습니다.',
+  script: '사람 확인 스크립트(challenges.cloudflare.com)를 불러오지 못했습니다. 광고 차단 확장을 끄고 다시 시도해 주세요.',
+  timeout: '사람 확인이 제시간에 끝나지 않았습니다.',
+}
+let humanCheckProblem = null
 
 function humanCheckToken() {
+  humanCheckProblem = TURNSTILE_SITE_KEY ? null : 'no_key'
   if (!TURNSTILE_SITE_KEY) return Promise.resolve(null)
   return new Promise((resolve) => {
     const run = () => {
@@ -88,7 +96,10 @@ function humanCheckToken() {
         box.remove()
         resolve(token)
       }
-      const giveUp = setTimeout(() => finish(null), HUMAN_CHECK_TIMEOUT_MS)
+      const giveUp = setTimeout(() => {
+        humanCheckProblem = 'timeout'
+        finish(null)
+      }, HUMAN_CHECK_TIMEOUT_MS)
       widget = window.turnstile.render(box, {
         sitekey: TURNSTILE_SITE_KEY,
         callback: finish,
@@ -103,7 +114,11 @@ function humanCheckToken() {
     const script = document.createElement('script')
     script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
     script.onload = run
-    script.onerror = () => resolve(null)
+    script.onerror = () => {
+      script.remove() // 다음 시도에서 다시 불러올 수 있게 지웁니다.
+      humanCheckProblem = 'script'
+      resolve(null)
+    }
     document.head.appendChild(script)
   })
 }
@@ -136,7 +151,8 @@ function ensureVisitor(renew = false) {
         saveVisitor((await response.json()).visitor_id)
       } else if (response.status === 429 || response.status === 403) {
         const detail = await response.json().then((body) => body.detail).catch(() => null)
-        throw new ChatError(typeof detail === 'string' ? detail : MESSAGES.limit, 'limit')
+        const hint = response.status === 403 && humanCheckProblem ? ` (${HUMAN_CHECK_PROBLEMS[humanCheckProblem]})` : ''
+        throw new ChatError((typeof detail === 'string' ? detail : MESSAGES.limit) + hint, 'limit')
       }
     })().finally(() => {
       issuing = null

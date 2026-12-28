@@ -9,7 +9,8 @@ services:
     #   git push origin main:deploy
     branch: deploy
     autoDeployTrigger: commit
-    buildCommand: pip install -r requirements.txt
+    # 문단 나누기를 빌드 때 한 번 해서 data/travel_chunks.json 에 저장합니다. 서버는 켜질 때 이 파일만 읽습니다.
+    buildCommand: pip install -r requirements.txt && python build_chunks.py
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:

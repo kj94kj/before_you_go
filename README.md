@@ -161,6 +161,18 @@ Render 무료 서버는 잠들었다 깨면 프로세스가 새로 뜹니다. �
 - 끄려면 환경변수 `TRAVEL_WARMUP=off`. 끄면 예전처럼 첫 질문 때 합니다.
 - 끝나면 서버 로그에 한 줄이 남습니다: `travel warmup files=0.05s store=0.40s documents=3.10s`
 
+**문단 나누기는 빌드 때 미리 (`build_chunks.py`)**
+
+준비 가운데 문단 나누기가 가장 오래 걸립니다. PC에서는 3초쯤이지만 Render 무료 CPU에서는 훨씬 길어서, 서버가 깨어난 직후의 첫 질문이 이 준비가 끝나기를 기다렸습니다.
+문단은 문서가 바뀌지 않는 한 늘 같으므로, 배포 빌드 때 한 번만 나눠 `data/travel_chunks.json`에 저장하고 서버는 켜질 때 이 파일만 읽습니다.
+
+- Render 빌드 명령: `pip install -r requirements.txt && python build_chunks.py` (`render.yaml`)
+- 파일에는 나라별 JSON과 `parse.py`의 내용으로 만든 지문(sha256)을 함께 적습니다. 서버는 읽을 때 지문을 다시 계산해서, 문서나 나누는 방법이 바뀌었으면 파일을 버리고 직접 나눕니다.
+- 파일이 없거나 깨졌을 때도 직접 나눕니다. 그래서 `build_chunks.py`를 돌리지 않아도 동작은 같고 느릴 뿐입니다.
+- 이 파일은 git에 올리지 않습니다(`data/*` 제외 규칙). 배포할 때마다 빌드에서 새로 만듭니다.
+- 어느 쪽으로 읽었는지 로그에 남습니다: `travel chunks source=file count=11904` (직접 나눴으면 `source=parsed`)
+- 같은 컴퓨터에서 잰 값(3회): 문단 준비 2.5~2.7초 → 0.15~0.16초. 지문 계산은 0.02초. Render에서는 아직 재지 않았습니다.
+
 ### 단계별 소요 시간 로그
 
 질문 하나가 끝날 때마다 서버 로그에 한 줄이 남습니다. Render에서는 Logs 화면에서 봅니다.
@@ -726,4 +738,3 @@ FCDO 문서에는 영국 면허로 운전할 수 있는지만 나와서, 프랑�
 출처 표기: Contains public sector information licensed under the Open Government Licence v3.0.
 한국 국민 기준 정보의 출처는 대한민국 외교부(공공데이터포털 data.go.kr)입니다.
 한국 면허 기준 정보의 출처는 한국도로교통공단 안전운전 통합민원(safedriving.or.kr)과 외교부 재외공관 공지입니다.
-
