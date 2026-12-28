@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
-from langsmith import traceable
+from langsmith import get_current_run_tree, traceable
 
 from schemas.rag import RagTurn
 from services.travel import driving_license, mofa, translation
@@ -140,7 +140,8 @@ stream_prompt = ChatPromptTemplate.from_messages([
     ),
     answer_prompt.messages[1],
 ])
-text_chain = stream_prompt | llm | StrOutputParser()
+# run_name: LangSmith 추적에서 답변 생성 단계가 이 이름으로 보입니다.
+text_chain = (stream_prompt | llm | StrOutputParser()).with_config(run_name="travel_generate")
 
 REFUSAL_WORDS = re.compile(r"확인할 수 없|찾을 수 없|포함되어 있지 않|나와 있지 않|언급(이|은|도)? ?없")
 CITATION = re.compile(r"\[(?:문서\s*)?(\d+)\]")
@@ -431,6 +432,23 @@ def held_back(text: str) -> int:
     return 0
 
 
+def trace_summary(events: list[dict]) -> dict:
+    """LangSmith 추적에 남길 stream()의 결과. 이벤트 전체 대신 결과 종류, 답변 글, 인용 번호만 남깁니다."""
+    answer = ""
+    done = {}
+    for item in events:
+        if item["event"] == "delta":
+            answer += item["data"]["content"]
+        elif item["event"] in ("abstain", "clarify"):
+            answer = item["data"]["message"]
+        elif item["event"] == "done":
+            done = item["data"]
+    return {"outcome": done.get("outcome"), "source": done.get("source"), "citations": done.get("citations"), "answer": answer}
+
+
+# 질문 하나가 LangSmith에서 추적 하나로 보이게 하는 맨 위 단계입니다. 아래 단계(질문 이해, 검색, 답변 생성)가 이 밑에 달립니다.
+# LANGSMITH_TRACING 이 true 가 아니면 아무것도 보내지 않습니다.
+@traceable(name="travel_chat_stream", run_type="chain", reduce_fn=trace_summary)
 async def stream(question, history, country=None, mode="hybrid", top_k=5):
     """SSE로 보낼 이벤트를 순서대로 냅니다.
 
@@ -452,6 +470,14 @@ async def stream(question, history, country=None, mode="hybrid", top_k=5):
 
     def done(outcome, citations=(), license_text=LICENSE_NOTICE):
         timings["total"] = time.perf_counter() - started
+        # 서버 로그와 같은 숫자를 추적에도 붙여서, LangSmith에서 결과 종류나 걸린 시간으로 걸러 볼 수 있게 합니다.
+        run = get_current_run_tree()
+        if run:
+            run.add_metadata({
+                "outcome": outcome,
+                "source": search_info.get("source"),
+                **{f"seconds_{name}": round(seconds, 2) for name, seconds in timings.items()},
+            })
         logger.info(
             "travel timing %s outcome=%s source=%s",
             " ".join(f"{name}={seconds:.2f}s" for name, seconds in timings.items()),

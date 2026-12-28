@@ -186,6 +186,39 @@ Render 무료 서버는 잠들었다 깨면 프로세스가 새로 뜹니다. �
 - `plan`: 질문 이해(LLM 1회), `search`: 문서 검색, `first_token`: 답변 첫 글자까지, `generate`: 답변 생성 전체, `total`: 전체.
 - 질문 내용은 이 줄에 적지 않습니다(질문은 `travel_qa_log`에 있습니다).
 
+### LangSmith 추적 (2026-12-29)
+
+위의 로그 한 줄은 `search`가 통째로 몇 초인지만 알려 줍니다. LangSmith를 켜면 질문 하나가 추적 하나로 남고, 그 안에서 단계마다 걸린 시간을 볼 수 있습니다.
+
+```
+travel_chat_stream            질문 하나 전체 (/travel/chat/stream)
+├─ travel_prepare             질문 이해 + 검색
+│  ├─ travel_plan             질문 이해 (LLM 1회. 안쪽에 ChatOpenAI 호출이 보입니다)
+│  └─ travel_retrieve         문서 검색 1회 (담배·술 버튼은 travel_staged_retrieve 아래에 3회)
+│     ├─ travel_embed             질문을 벡터로 바꾸기 (OpenAI 임베딩 호출)
+│     ├─ travel_vector_search     문서 DB(pgvector)에서 찾기
+│     └─ travel_keyword_search    키워드 검색 (BM25)
+│        └─ travel_bm25_index     그 나라의 색인 만들기. 서버가 켜진 뒤 그 나라를 처음 찾을 때만 보입니다
+└─ travel_generate            답변 생성 (안쪽 ChatOpenAI 에 첫 글자까지 걸린 시간이 함께 보입니다)
+```
+
+- 켜는 법: 환경변수 세 개. `LANGSMITH_TRACING=true`일 때만 보내고, 비어 있거나 `false`면 아무것도 보내지 않습니다(코드는 그대로 동작).
+
+| 환경변수 | 값 |
+|---|---|
+| `LANGSMITH_TRACING` | `true` |
+| `LANGSMITH_API_KEY` | LangSmith(smith.langchain.com) → Settings → API Keys 에서 만든 키 |
+| `LANGSMITH_PROJECT` | 추적이 쌓일 프로젝트 이름 (예: `before-you-go`). 비우면 `default` |
+
+- Render에서: 서비스 → Environment 에서 위 세 개를 넣고 저장하면 다시 배포됩니다. `render.yaml`에는 값 없이 이름만 적어 두었습니다(`sync: false`). 값을 파일에 `false`로 적어 두면 화면에서 켠 값이 Blueprint 동기화 때 되돌아가기 때문입니다.
+- 켜졌는지 확인: 서버가 켜질 때 로그에 `travel tracing on project=before-you-go`(꺼져 있으면 `travel tracing off`)가 남습니다. 키 없이 켜면 `travel tracing on but LANGSMITH_API_KEY is missing` 경고가 남습니다.
+- 맨 위 기록(`travel_chat_stream`)의 Metadata 에 서버 로그와 같은 숫자가 붙습니다: `outcome`, `source`, `seconds_plan`, `seconds_search`, `seconds_first_token`, `seconds_generate`, `seconds_total`. LangSmith에서 이 값으로 걸러 볼 수 있습니다.
+- 켜면 **질문과 답변 글, 이전 대화가 LangSmith(미국 서버)로 전송됩니다.** 브라우저 ID나 IP는 보내지 않습니다. 임베딩 숫자와, 검색마다 나오는 후보 문단 20개의 본문은 보내지 않고 개수와 제목만 남깁니다.
+- 보내기는 뒤에서 따로 하므로 답변 속도에는 거의 영향이 없습니다. LangSmith가 응답하지 않아도 답변은 그대로 나갑니다.
+- 서버가 켜질 때의 연습 검색(`warmup.py`)은 추적하지 않습니다. 질문이 아닌 기록이 쌓이지 않게 하려는 것이고, 그 시간은 `travel warmup …` 로그에 있습니다.
+- 무료 플랜에는 한 달 추적 수 한도가 있습니다(질문 하나 = 추적 하나). 원인을 찾은 뒤에는 `LANGSMITH_TRACING=false`로 꺼 두거나, `LANGSMITH_TRACING_SAMPLING_RATE=0.2`처럼 일부만 남길 수 있습니다.
+- 테스트: `tests/test_travel_tracing.py`. 실제로 보내지 않고, 만들어진 기록의 이름과 위아래 관계가 위 그림과 같은지, 꺼져 있으면 아무것도 만들지 않는지 확인합니다.
+
 ### 연습용 주소
 
 `ENABLE_PRACTICE_ROUTERS=false`(배포 기본값)이면 todo, `/llm`, `/rag` 같은 연습용 주소를 열지 않고 여행 채팅만 엽니다.

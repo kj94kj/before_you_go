@@ -18,8 +18,6 @@ services:
         value: 3.12.8
       - key: ENABLE_PRACTICE_ROUTERS
         value: "false"
-      - key: LANGSMITH_TRACING
-        value: "false"
       - key: RATE_LIMIT_ENABLED
         value: "true"
       - key: RATE_LIMIT_VISITOR_PER_HOUR
@@ -45,6 +43,14 @@ services:
       - key: RAG_DATABASE_URL
         sync: false
       - key: CORS_ORIGINS
+        sync: false
+      # 선택: LangSmith 추적(단계별 소요 시간 보기). 셋 다 Render 화면에서 넣습니다. LANGSMITH_TRACING 을 비워 두거나 false 로 두면 꺼집니다.
+      # 값을 파일에 적지 않는 이유: 파일에 false 로 적어 두면 Render 화면에서 켠 값이 Blueprint 동기화 때 되돌아갑니다.
+      - key: LANGSMITH_TRACING
+        sync: false
+      - key: LANGSMITH_API_KEY
+        sync: false
+      - key: LANGSMITH_PROJECT
         sync: false
       # 선택: 개발자 키(질문 수 제한 건너뛰기), Turnstile 비밀 키(사람 확인). 비워 두면 꺼집니다.
       - key: DEV_BYPASS_KEY

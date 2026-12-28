@@ -20,6 +20,8 @@ import threading
 import time
 import traceback
 
+from langsmith import tracing_context
+
 from services.travel import country_names, mofa, parse, retrieval, store, translation
 
 
@@ -92,7 +94,9 @@ def run_step(name: str, step) -> float | None:
     def work():
         started = time.perf_counter()
         try:
-            step()
+            # 연습 검색은 LangSmith에 보내지 않습니다. 서버가 켜질 때마다 질문이 아닌 기록이 쌓이기 때문입니다.
+            with tracing_context(enabled=False):
+                step()
         except Exception:
             logger.exception("travel warmup step failed: %s", name)
             return

@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, field_validator
 from services.travel.country_names import TERRITORIES
 from services.travel.limits import usage_tracker
 from services.travel.parse import load_all_documents, load_countries
-from services.travel.store import get_travel_store
+from services.travel.store import get_embeddings, get_travel_store
 
 
 class SearchPlan(BaseModel):
@@ -216,7 +216,17 @@ def tokenize(text: str) -> list[str]:
     return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words]
 
 
+def brief(documents: list[Document]) -> dict:
+    """추적 기록에는 찾은 문단의 본문 대신 개수와 제목만 남깁니다. 검색 한 번에 20개씩이라 본문까지 보내면 큽니다."""
+    return {
+        "count": len(documents),
+        "sections": [f"{doc.metadata.get('country_slug')} / {doc.metadata.get('section')}" for doc in documents],
+    }
+
+
+# 키워드 검색 색인은 나라마다 처음 한 번만 만듭니다. 추적을 캐시 안쪽에 걸어서, 실제로 만들 때만 기록이 남습니다.
 @lru_cache(maxsize=256)
+@traceable(name="travel_bm25_index", run_type="chain", process_outputs=lambda retriever: {"built": retriever is not None})
 def get_bm25(country_slug: str | None) -> BM25Retriever | None:
     documents = [
         doc for doc in load_all_documents()
@@ -229,13 +239,31 @@ def get_bm25(country_slug: str | None) -> BM25Retriever | None:
     return retriever
 
 
-def vector_search(query: str, country_slug: str | None, k: int = 20) -> list[Document]:
+# 벡터 검색은 "질문을 벡터로 바꾸기(OpenAI 호출)"와 "문서 DB에서 찾기"로 나눠서 부릅니다.
+# 예전에는 similarity_search 한 번이 둘을 함께 해서, 느릴 때 어느 쪽인지 알 수 없었습니다.
+@traceable(name="travel_embed", run_type="embedding", process_outputs=lambda vector: {"dimensions": len(vector)})
+def embed_query(query: str) -> list[float]:
+    return get_embeddings().embed_query(query)
+
+
+@traceable(
+    name="travel_vector_search",
+    run_type="retriever",
+    process_inputs=lambda inputs: {key: value for key, value in inputs.items() if key != "embedding"},
+    process_outputs=brief,
+)
+def search_by_vector(embedding: list[float], country_slug: str | None, k: int = 20) -> list[Document]:
     kwargs = {"k": k}
     if country_slug:
         kwargs["filter"] = {"country_slug": country_slug}
-    return get_travel_store().similarity_search(query, **kwargs)
+    return get_travel_store().similarity_search_by_vector(embedding, **kwargs)
 
 
+def vector_search(query: str, country_slug: str | None, k: int = 20) -> list[Document]:
+    return search_by_vector(embed_query(query), country_slug, k)
+
+
+@traceable(name="travel_keyword_search", run_type="retriever", process_outputs=brief)
 def keyword_search(query: str, country_slug: str | None) -> list[Document]:
     retriever = get_bm25(country_slug)
     return retriever.invoke(query) if retriever else []
