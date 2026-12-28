@@ -1,4 +1,4 @@
-"""요청 수 제한, 하루 비용 상한, 단계별 소요 시간 로그 (services/travel/limits.py)"""
+"""질문 수 제한(브라우저 ID, IP, 전체), 개발 모드, 하루 비용 상한, 단계별 소요 시간 로그 (services/travel/limits.py)"""
 import asyncio
 import logging
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from database import Base
+from models.travel_rate import TravelRateCount
 from models.travel_usage import TravelUsageDaily
 from routers import travel
 from services.travel import generation, limits
@@ -25,41 +26,171 @@ def usage_table(log_engine):
     Base.metadata.create_all(bind=log_engine)
 
 
-def ask():
+def ask(visitor=None, ip="1.1.1.1", dev_key=None):
+    headers = {"x-forwarded-for": ip}
+    if visitor:
+        headers["x-visitor-id"] = visitor
+    if dev_key:
+        headers["x-dev-key"] = dev_key
     with patch("routers.travel.generation.ask", new_callable=AsyncMock, return_value=RESULT):
-        return client.post("/travel/chat", json={"question": "일본에서 운전해도 돼?"})
+        return client.post("/travel/chat", json={"question": "일본에서 운전해도 돼?"}, headers=headers)
 
 
-def test_rate_limit_per_minute(monkeypatch):
-    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "2")
+def new_visitor(ip="1.1.1.1", **kwargs):
+    return client.post("/travel/visitor", headers={"x-forwarded-for": ip}, **kwargs)
 
-    assert ask().status_code == 200
-    assert ask().status_code == 200
-    blocked = ask()
+
+@pytest.fixture
+def limited(monkeypatch):
+    """질문 수 제한을 켭니다(conftest에서는 꺼 둡니다)."""
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("VISITOR_SECRET", "test-secret")
+
+
+def test_question_needs_a_signed_visitor_id(limited):
+    assert ask().status_code == 401
+    assert ask().json()["detail"] == limits.VISITOR_REQUIRED
+    # 지어낸 ID나 서명을 바꾼 ID는 받지 않습니다.
+    assert ask(visitor="a" * 32 + "." + "b" * 32).status_code == 401
+
+    token = new_visitor().json()["visitor_id"]
+    assert ask(visitor=token).status_code == 200
+
+
+def test_visitor_limit_per_hour(limited, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_VISITOR_PER_HOUR", "2")
+    mine = new_visitor().json()["visitor_id"]
+    other = new_visitor().json()["visitor_id"]
+
+    assert ask(mine).status_code == 200
+    assert ask(mine).status_code == 200
+    blocked = ask(mine)
 
     assert blocked.status_code == 429
-    assert blocked.json()["detail"] == limits.TOO_MANY_MINUTE
+    assert blocked.json()["detail"] == limits.TOO_MANY_HOUR
+    # 같은 IP의 다른 사람은 그대로 쓸 수 있습니다.
+    assert ask(other).status_code == 200
+    # 시간이 바뀌면 다시 보낼 수 있습니다.
+    monkeypatch.setattr(limits, "hour_period", lambda: "h2099010100")
+    assert ask(mine).status_code == 200
 
 
-def test_rate_limit_counts_each_ip_separately(monkeypatch):
-    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "1")
+def test_visitor_limit_per_day(limited, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_VISITOR_PER_DAY", "2")
+    mine = new_visitor().json()["visitor_id"]
 
-    limits.check_rate("1.1.1.1", now=1000)
-    limits.check_rate("2.2.2.2", now=1000)
-    with pytest.raises(HTTPException):
-        limits.check_rate("1.1.1.1", now=1010)
-    # 1분이 지나면 다시 보낼 수 있습니다.
-    limits.check_rate("1.1.1.1", now=1061)
+    assert ask(mine).status_code == 200
+    # 시간이 바뀌어도 하루 횟수는 이어집니다.
+    monkeypatch.setattr(limits, "hour_period", lambda: "h2099010100")
+    assert ask(mine).status_code == 200
+    blocked = ask(mine)
+
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == limits.TOO_MANY_DAY
 
 
-def test_rate_limit_per_day(monkeypatch):
-    monkeypatch.setenv("RATE_LIMIT_PER_DAY", "2")
+def test_ip_limit_counts_every_visitor_on_that_ip(limited, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_IP_PER_HOUR", "2")
+    first = new_visitor().json()["visitor_id"]
+    second = new_visitor().json()["visitor_id"]
+    third = new_visitor().json()["visitor_id"]
 
-    limits.check_rate("1.1.1.1", now=1000)
-    limits.check_rate("1.1.1.1", now=5000)
-    with pytest.raises(HTTPException) as error:
-        limits.check_rate("1.1.1.1", now=9000)
-    assert error.value.detail == limits.TOO_MANY_DAY
+    assert ask(first).status_code == 200
+    assert ask(second).status_code == 200
+    blocked = ask(third)
+
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == limits.TOO_MANY_IP
+    assert ask(third, ip="2.2.2.2").status_code == 200
+
+
+def test_total_limit_per_day(limited, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_TOTAL_PER_DAY", "2")
+
+    assert ask(new_visitor("1.1.1.1").json()["visitor_id"], ip="1.1.1.1").status_code == 200
+    assert ask(new_visitor("2.2.2.2").json()["visitor_id"], ip="2.2.2.2").status_code == 200
+    blocked = ask(new_visitor("3.3.3.3").json()["visitor_id"], ip="3.3.3.3")
+
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == limits.BUDGET_EXCEEDED
+
+
+def test_blocked_question_is_not_counted(limited, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_VISITOR_PER_HOUR", "1")
+    mine = new_visitor().json()["visitor_id"]
+    assert ask(mine).status_code == 200
+    assert ask(mine).status_code == 429
+
+    with limits.SessionLocal() as db:
+        counts = {(row.key[:2], row.period[0]): row.count for row in db.query(TravelRateCount)}
+    assert counts[("v:", "h")] == 1
+    assert counts[("ip", "h")] == 1
+    assert counts[("al", "d")] == 1
+
+
+def test_new_visitor_ids_are_limited_per_ip(limited, monkeypatch):
+    """저장된 ID를 지우고 새로 받는 우회를 막습니다."""
+    monkeypatch.setenv("RATE_LIMIT_NEW_ID_PER_HOUR", "2")
+
+    assert new_visitor().status_code == 200
+    kept = new_visitor().json()["visitor_id"]
+    blocked = new_visitor()
+
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"] == limits.TOO_MANY_NEW_IDS
+    assert new_visitor(ip="2.2.2.2").status_code == 200
+    # 이미 가진 ID를 보내면 새로 만들지 않고 그대로 돌려줍니다.
+    again = client.post("/travel/visitor", headers={"x-forwarded-for": "1.1.1.1", "x-visitor-id": kept})
+    assert again.json()["visitor_id"] == kept
+
+
+def test_human_check_when_turnstile_is_on(limited, monkeypatch):
+    monkeypatch.setenv("TURNSTILE_SECRET_KEY", "turnstile-secret")
+
+    assert new_visitor().status_code == 403
+
+    with patch.object(limits.httpx, "post") as post:
+        post.return_value.json.return_value = {"success": True}
+        passed = new_visitor(json={"turnstile_token": "from-browser"})
+        post.return_value.json.return_value = {"success": False}
+        failed = new_visitor(json={"turnstile_token": "bad"})
+
+    assert passed.status_code == 200
+    assert post.call_args_list[0].kwargs["data"] == {
+        "secret": "turnstile-secret", "response": "from-browser", "remoteip": "1.1.1.1",
+    }
+    assert failed.status_code == 403
+    assert failed.json()["detail"] == limits.HUMAN_CHECK_FAILED
+
+
+def test_switch_off_removes_question_limits(monkeypatch):
+    """개발용: RATE_LIMIT_ENABLED=false면 ID 없이도, 몇 번이든 보낼 수 있습니다."""
+    monkeypatch.setenv("RATE_LIMIT_VISITOR_PER_HOUR", "1")
+    assert ask().status_code == 200
+    assert ask().status_code == 200
+
+
+def test_dev_key_skips_question_limits(limited, monkeypatch):
+    monkeypatch.setenv("DEV_BYPASS_KEY", "only-me")
+    monkeypatch.setenv("RATE_LIMIT_VISITOR_PER_HOUR", "1")
+    monkeypatch.setenv("RATE_LIMIT_NEW_ID_PER_HOUR", "1")
+
+    assert ask(dev_key="only-me").status_code == 200
+    assert ask(dev_key="only-me").status_code == 200
+    assert ask(dev_key="wrong").status_code == 401
+    assert new_visitor().status_code == 200
+    assert client.post("/travel/visitor", headers={"x-forwarded-for": "1.1.1.1", "x-dev-key": "only-me"}).status_code == 200
+
+
+def test_cost_limit_still_applies_in_dev_mode(limited, monkeypatch):
+    """개발 모드(스위치 끔, 개발자 키)에서도 하루 비용 상한은 지킵니다."""
+    monkeypatch.setenv("DEV_BYPASS_KEY", "only-me")
+    monkeypatch.setenv("DAILY_COST_LIMIT_USD", "0.001")
+    limits.add_usage(8000, 1000)
+
+    assert ask(dev_key="only-me").status_code == 429
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    assert ask().status_code == 429
 
 
 def test_client_ip_reads_forwarded_header():
@@ -85,9 +216,7 @@ def test_usage_is_added_up_and_blocks_over_the_limit(monkeypatch):
         assert (row.llm_calls, row.input_tokens, row.output_tokens) == (2, 8000, 1000)
 
 
-def test_guide_and_feedback_are_not_limited(monkeypatch):
-    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "1")
-    assert ask().status_code == 200
+def test_guide_and_feedback_are_not_limited(limited):
     assert client.get("/travel/guide").status_code == 200
     assert client.get("/travel/guide").status_code == 200
 

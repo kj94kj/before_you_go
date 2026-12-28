@@ -19,12 +19,23 @@ services:
         value: "false"
       - key: LANGSMITH_TRACING
         value: "false"
-      - key: RATE_LIMIT_PER_MINUTE
-        value: "5"
-      - key: RATE_LIMIT_PER_DAY
-        value: "50"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_VISITOR_PER_HOUR
+        value: "30"
+      - key: RATE_LIMIT_VISITOR_PER_DAY
+        value: "100"
+      - key: RATE_LIMIT_IP_PER_HOUR
+        value: "200"
+      - key: RATE_LIMIT_NEW_ID_PER_HOUR
+        value: "30"
+      - key: RATE_LIMIT_TOTAL_PER_DAY
+        value: "2000"
       - key: DAILY_COST_LIMIT_USD
-        value: "1.0"
+        value: "2.0"
+      # 브라우저 ID 서명용 비밀값. Render가 처음 만들 때 임의의 값으로 채웁니다.
+      - key: VISITOR_SECRET
+        generateValue: true
       # 아래 값은 비밀이라 파일에 적지 않습니다. Render 화면에서 직접 넣습니다.
       - key: OPENAI_API_KEY
         sync: false
@@ -33,4 +44,9 @@ services:
       - key: RAG_DATABASE_URL
         sync: false
       - key: CORS_ORIGINS
+        sync: false
+      # 선택: 개발자 키(질문 수 제한 건너뛰기), Turnstile 비밀 키(사람 확인). 비워 두면 꺼집니다.
+      - key: DEV_BYPASS_KEY
+        sync: false
+      - key: TURNSTILE_SECRET_KEY
         sync: false

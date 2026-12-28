@@ -2,10 +2,10 @@ import asyncio
 import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from schemas.travel import FeedbackRequest, TravelRequest
+from schemas.travel import FeedbackRequest, TravelRequest, VisitorRequest
 from services.travel import generation, guide, limits, qa_log
 from services.travel.parse import load_countries
 from services.travel.retrieval import make_plan, resolve_country_slugs, retrieve
@@ -30,8 +30,15 @@ def guide_topics():
     return {"topics": guide.TOPICS, "countries": guide.COUNTRIES}
 
 
-# LLM을 부르는 주소에는 요청 수 제한과 하루 비용 상한을 겁니다 (services/travel/limits.py).
+# LLM을 부르는 주소에는 질문 수 제한과 하루 비용 상한을 겁니다 (services/travel/limits.py).
 LIMITED = [Depends(limits.guard)]
+
+
+@router.post("/visitor")
+def visitor(request: Request, body: VisitorRequest | None = None):
+    """로그인 대신 쓰는 브라우저 ID. 화면이 저장해 두고 질문마다 X-Visitor-Id 헤더로 보냅니다."""
+    token = limits.issue_visitor(request, body.turnstile_token if body else None)
+    return {"visitor_id": token}
 
 
 @router.post("/search", dependencies=LIMITED)

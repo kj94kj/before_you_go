@@ -69,7 +69,7 @@ Cloudflare Pages와 Render가 `deploy` 브랜치만 지켜보게 해 두었기 �
   docker exec fastapi-postgres pg_dump -U fastapi -d fastapidb -t travel_advice --no-owner --no-privileges -f /tmp/travel_advice.sql
   docker exec fastapi-postgres psql "<Session pooler 주소>" -f /tmp/travel_advice.sql
   ```
-- 질문 로그(`travel_qa_log`)와 사용량(`travel_usage_daily`) 표는 서버가 처음 켜질 때 스스로 만듭니다.
+- 질문 로그(`travel_qa_log`), 사용량(`travel_usage_daily`), 질문 수(`travel_rate_count`) 표는 서버가 처음 켜질 때 스스로 만듭니다.
 
 **3. Render (백엔드)**
 - New → Blueprint에서 이 저장소를 고르면 `render.yaml`을 읽어 서비스를 만듭니다.
@@ -98,18 +98,48 @@ Cloudflare Pages와 Render가 `deploy` 브랜치만 지켜보게 해 두었기 �
 - **Cloudflare Pages**: 빌드 한 달 500번, 트래픽 무제한.
 - 조건은 자주 바뀌므로 각 플랫폼의 요금 페이지를 다시 확인합니다.
 
-### 요청 수 제한과 하루 비용 상한 (`services/travel/limits.py`)
+### 질문 수 제한과 하루 비용 상한 (`services/travel/limits.py`)
 
-LLM을 부르는 주소(`/travel/chat`, `/travel/chat/stream`, `/travel/search`)에만 겁니다. 넘으면 429와 안내 문구를 돌려주고, 화면은 그 문구를 오류 카드로 보여 줍니다.
+로그인 없이 씁니다. LLM을 부르는 주소(`/travel/chat`, `/travel/chat/stream`, `/travel/search`)에만 겁니다. 넘으면 429와 안내 문구를 돌려주고, 화면은 그 문구를 오류 카드로 보여 줍니다.
+
+**"한 사람"을 세는 기준: 브라우저 ID**
+
+- 화면이 처음 질문할 때 `POST /travel/visitor`로 ID를 받아 localStorage와 쿠키에 저장하고, 질문마다 `X-Visitor-Id` 헤더로 보냅니다.
+- ID는 임의의 값에 서버 서명(HMAC, `VISITOR_SECRET`)을 붙인 것입니다. 지어낸 ID는 서명이 맞지 않아 401을 받습니다.
+- IP만으로 세지 않는 이유: 휴대폰은 같은 통신사 사용자 여럿이 IP 하나를 함께 써서, IP 한도를 빡빡하게 잡으면 남 때문에 막힙니다.
 
 | 환경변수 | 기본값 | 뜻 |
 |---|---|---|
-| `RATE_LIMIT_PER_MINUTE` | 5 | IP 하나가 1분에 보낼 수 있는 질문 수 |
-| `RATE_LIMIT_PER_DAY` | 50 | IP 하나가 24시간에 보낼 수 있는 질문 수 |
-| `DAILY_COST_LIMIT_USD` | 1.0 | 하루(한국 시간) OpenAI 비용 상한. 넘으면 그날은 모두에게 닫힙니다 |
+| `RATE_LIMIT_ENABLED` | true | false면 아래 질문 수 제한을 모두 끕니다(개발용) |
+| `RATE_LIMIT_VISITOR_PER_HOUR` | 30 | 한 사람(브라우저 ID)이 한 시간에 보낼 수 있는 질문 수 |
+| `RATE_LIMIT_VISITOR_PER_DAY` | 100 | 한 사람이 하루에 보낼 수 있는 질문 수 |
+| `RATE_LIMIT_IP_PER_HOUR` | 200 | IP 하나에서 한 시간에 받는 질문 수(봇 차단용) |
+| `RATE_LIMIT_NEW_ID_PER_HOUR` | 30 | IP 하나에 한 시간 동안 내주는 새 브라우저 ID 수 |
+| `RATE_LIMIT_TOTAL_PER_DAY` | 2000 | 모든 사용자를 합친 하루 질문 수 |
+| `DAILY_COST_LIMIT_USD` | 2.0 | 하루 OpenAI 비용 상한. 넘으면 그날은 모두에게 닫힙니다 |
+| `VISITOR_SECRET` | (없음) | 브라우저 ID 서명용 비밀값. 배포에서는 꼭 정합니다 |
+| `DEV_BYPASS_KEY` | (없음) | 개발자 키. 비워 두면 꺼집니다 |
+| `TURNSTILE_SECRET_KEY` | (없음) | Cloudflare Turnstile 비밀 키. 비워 두면 사람 확인을 하지 않습니다 |
 
-- 0으로 두면 그 제한을 끕니다.
-- 요청 수는 메모리에서 세므로 서버가 잠들었다 깨면 초기화됩니다. IP는 꾸며 보낼 수도 있습니다. 그래서 비용 상한을 마지막 방어선으로 둡니다.
+- 숫자 한도는 0으로 두면 그 제한만 끕니다. 시간은 정각마다, 하루는 한국 시간 자정마다 새로 셉니다.
+- 횟수는 `travel_rate_count` 표에 둡니다. 서버가 잠들었다 깨도 남습니다. IP는 그대로 저장하지 않고 알아볼 수 없는 값으로 바꿔 저장하며, 이틀 지난 줄은 지웁니다.
+- 막힌 질문은 세지 않습니다.
+- 확인: `select * from travel_rate_count order by created_at desc;` (`v:` 사람, `ip:` IP, `new:` 새 ID 발급, `all` 전체)
+
+**저장된 ID를 지우고 다시 오는 우회**
+
+- 새 ID를 받으려면 발급 한도(IP당 시간 30개)를 통과해야 합니다. IP 하나로 한 시간에 쓸 수 있는 질문도 200개로 묶여 있습니다.
+- Turnstile을 켜면 새 ID를 받을 때 사람 확인을 한 번 거칩니다. Cloudflare에서 Turnstile 위젯을 만들어 사이트 키는 Cloudflare Pages의 `VITE_TURNSTILE_SITE_KEY`에, 비밀 키는 Render의 `TURNSTILE_SECRET_KEY`에 넣습니다. 둘 다 넣어야 동작합니다. (실제 Cloudflare 키로는 아직 확인하지 않았습니다.)
+- IP까지 바꿔 가며 오는 경우는 전체 하루 한도와 하루 비용 상한이 막습니다.
+
+**개발할 때 제한 없이 쓰기**
+
+- 로컬: `.env`에 `RATE_LIMIT_ENABLED=false`. 브라우저 ID 없이 몇 번이든 보낼 수 있습니다.
+- 배포된 사이트: Render에 `DEV_BYPASS_KEY`를 넣고, 사이트 주소 끝에 `#dev=그 값`을 붙여 한 번 엽니다. 키가 그 브라우저에 저장되고(`X-Dev-Key` 헤더로 보냄) 주소에서는 바로 지워집니다. 없애려면 브라우저 개발자 도구에서 `localStorage.removeItem('byg_dev_key')`.
+- 두 경우 모두 하루 비용 상한(`DAILY_COST_LIMIT_USD`)은 그대로 적용됩니다. 실수로 반복 호출해도 여기서 멈춥니다. 이것까지 끄려면 0으로 둡니다.
+
+**하루 비용 상한**
+
 - 비용은 LLM 호출이 끝날 때 응답에 적힌 토큰 수로 계산해 `travel_usage_daily` 표에 더합니다. 서버가 잠들어도 남습니다.
   실제 호출로 확인한 값은 질문 이해 약 2,150 토큰, 답변 생성은 문서 5개 기준 수천 토큰이라 질문 하나에 약 0.001달러입니다.
 - 임베딩 비용(질문당 몇 토큰)과 중간에 끊긴 답변의 토큰은 세지 않습니다. 금액이 작아서 뺐습니다.

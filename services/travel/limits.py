@@ -1,37 +1,51 @@
-"""배포용 방어선: IP별 요청 수 제한과 하루 OpenAI 비용 상한.
+"""배포용 방어선: 로그인 없는 질문 수 제한과 하루 OpenAI 비용 상한.
 
-링크가 퍼졌을 때 누군가 반복 호출해서 요금이 나가는 일을 막습니다.
-- 요청 수 제한: IP마다 1분, 하루 횟수를 셉니다. 메모리에만 두므로 서버가 다시 켜지면 초기화됩니다.
+링크가 퍼졌을 때 누군가 반복 호출해서 요금이 나가는 일을 막습니다. 로그인은 받지 않습니다.
+- 브라우저 ID: 서버가 서명해서 내주는 임의의 값. 화면이 저장해 두고 질문마다 헤더로 보냅니다. "한 사람"의 기준입니다.
+- 1인 한도(시간, 하루), IP 한도(시간), 전체 한도(하루)를 DB에서 셉니다. 서버가 다시 켜져도 남습니다.
+- 저장된 ID를 지우고 새로 받는 우회는, IP마다 새 ID 발급 수를 제한하고 (켜 두었다면) Turnstile 사람 확인으로 막습니다.
 - 하루 비용 상한: LLM 호출이 끝날 때마다 토큰 수로 비용을 계산해 DB에 더하고,
   오늘 합계가 상한을 넘으면 새 질문을 받지 않습니다. 이쪽이 마지막 방어선입니다.
 
-값은 환경변수로 바꿉니다(.env.example 참고). 0이면 그 제한을 끕니다.
+개발할 때는 RATE_LIMIT_ENABLED=false로 질문 수 제한을 모두 끕니다. 배포된 사이트에서는
+X-Dev-Key 헤더가 DEV_BYPASS_KEY와 같으면 그 요청만 건너뜁니다. 하루 비용 상한은 두 경우에도 그대로 적용됩니다.
+
+값은 환경변수로 바꿉니다(.env.example 참고). 숫자 한도는 0이면 그 제한을 끕니다.
 """
+import hashlib
+import hmac
 import logging
 import os
+import secrets
 import threading
-import time
-from collections import deque
+import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import HTTPException, Request
 from langchain_core.callbacks import BaseCallbackHandler
+from sqlalchemy import and_, delete, or_, select
 
 from database import SessionLocal
+from models.travel_rate import TravelRateCount
 from models.travel_usage import TravelUsageDaily
 
 
 logger = logging.getLogger(__name__)
 
 KST = ZoneInfo("Asia/Seoul")
-MINUTE = 60
-DAY = 24 * 60 * 60
 
-TOO_MANY_MINUTE = "질문을 너무 빠르게 보내고 있어요. 1분쯤 뒤에 다시 시도해 주세요."
+TOO_MANY_HOUR = "한 시간에 보낼 수 있는 질문 수를 모두 썼어요. 잠시 뒤 다시 이용해 주세요."
 TOO_MANY_DAY = "오늘 보낼 수 있는 질문 수를 모두 썼어요. 내일 다시 이용해 주세요."
+TOO_MANY_IP = "이 네트워크에서 질문이 너무 많이 오고 있어요. 잠시 뒤 다시 시도해 주세요."
+TOO_MANY_NEW_IDS = "새 방문 확인 요청이 너무 많아요. 한 시간쯤 뒤에 다시 시도해 주세요."
 BUDGET_EXCEEDED = "오늘 준비된 사용량을 모두 써서 답변을 드릴 수 없어요. 내일 다시 이용해 주세요."
+HUMAN_CHECK_FAILED = "사람 확인에 실패했어요. 화면을 새로 고친 뒤 다시 시도해 주세요."
+# 화면이 이 값을 보면 브라우저 ID를 새로 받아 한 번 더 보냅니다.
+VISITOR_REQUIRED = "visitor_required"
 
 
 def _number(name: str, default: float) -> float:
@@ -41,16 +55,32 @@ def _number(name: str, default: float) -> float:
         return default
 
 
-def per_minute_limit() -> int:
-    return int(_number("RATE_LIMIT_PER_MINUTE", 5))
+def enabled() -> bool:
+    return os.getenv("RATE_LIMIT_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 
 
-def per_day_limit() -> int:
-    return int(_number("RATE_LIMIT_PER_DAY", 50))
+def visitor_hour_limit() -> int:
+    return int(_number("RATE_LIMIT_VISITOR_PER_HOUR", 30))
+
+
+def visitor_day_limit() -> int:
+    return int(_number("RATE_LIMIT_VISITOR_PER_DAY", 100))
+
+
+def ip_hour_limit() -> int:
+    return int(_number("RATE_LIMIT_IP_PER_HOUR", 200))
+
+
+def new_id_hour_limit() -> int:
+    return int(_number("RATE_LIMIT_NEW_ID_PER_HOUR", 30))
+
+
+def total_day_limit() -> int:
+    return int(_number("RATE_LIMIT_TOTAL_PER_DAY", 2000))
 
 
 def daily_cost_limit() -> float:
-    return _number("DAILY_COST_LIMIT_USD", 1.0)
+    return _number("DAILY_COST_LIMIT_USD", 2.0)
 
 
 def cost_of(input_tokens: int, output_tokens: int) -> float:
@@ -60,48 +90,137 @@ def cost_of(input_tokens: int, output_tokens: int) -> float:
     return (input_tokens * input_price + output_tokens * output_price) / 1_000_000
 
 
-# ---------- IP별 요청 수 제한 ----------
+# ---------- 브라우저 ID ----------
 
-_hits: dict[str, deque] = {}
-_lock = threading.Lock()
+# VISITOR_SECRET이 없으면 서버가 켜질 때마다 새로 만듭니다. 그러면 다시 켜질 때 이전 ID가 모두 무효가 되고
+# 화면이 새 ID를 받으므로 1인 한도가 초기화됩니다. 배포에서는 꼭 정해 둡니다.
+_random_secret = secrets.token_bytes(32)
+
+
+def _secret() -> bytes:
+    value = os.getenv("VISITOR_SECRET", "").strip()
+    return value.encode() if value else _random_secret
+
+
+def _sign(text: str) -> str:
+    return hmac.new(_secret(), text.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def new_visitor_token() -> str:
+    """임의의 ID와 서명. 서명이 있어서 사용자가 ID를 지어내 보낼 수 없습니다."""
+    visitor_id = uuid.uuid4().hex
+    return f"{visitor_id}.{_sign(visitor_id)}"
+
+
+def read_visitor(token: str | None) -> str | None:
+    """서명이 맞으면 ID를, 아니면 None을 돌려줍니다."""
+    visitor_id, _, signature = (token or "").partition(".")
+    if len(visitor_id) != 32 or not hmac.compare_digest(signature, _sign(visitor_id)):
+        return None
+    return visitor_id
 
 
 def client_ip(request: Request) -> str:
     # Render 같은 프록시 뒤에서는 실제 사용자 주소가 X-Forwarded-For 맨 앞에 옵니다.
-    # 이 값은 사용자가 꾸며 보낼 수도 있어서, 하루 비용 상한을 따로 둡니다.
+    # 이 값은 사용자가 꾸며 보낼 수도 있어서, 전체 한도와 하루 비용 상한을 따로 둡니다.
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
-def check_rate(ip: str, now: float | None = None) -> None:
-    minute_limit, day_limit = per_minute_limit(), per_day_limit()
-    if minute_limit <= 0 and day_limit <= 0:
+def _ip_key(request: Request) -> str:
+    # IP를 그대로 DB에 남기지 않고, 되돌릴 수 없는 값으로 바꿔 셉니다.
+    return _sign("ip:" + client_ip(request))[:16]
+
+
+def has_dev_key(request: Request) -> bool:
+    expected = os.getenv("DEV_BYPASS_KEY", "").strip()
+    given = request.headers.get("x-dev-key", "")
+    return bool(expected) and hmac.compare_digest(given.encode(), expected.encode())
+
+
+# ---------- 질문 수 세기 ----------
+
+@dataclass
+class Limit:
+    key: str
+    period: str
+    limit: int
+    message: str
+
+
+def hour_period(now: datetime | None = None) -> str:
+    return (now or datetime.now(KST)).strftime("h%Y%m%d%H")
+
+
+def day_period(now: datetime | None = None) -> str:
+    return (now or datetime.now(KST)).strftime("d%Y%m%d")
+
+
+_cleaned_on: date | None = None
+_clean_lock = threading.Lock()
+
+
+def _clean_old_rows(db) -> None:
+    """이틀 지난 줄을 지웁니다. 서버가 켜져 있는 동안 하루에 한 번만 합니다."""
+    global _cleaned_on
+    with _clean_lock:
+        if _cleaned_on == today():
+            return
+        _cleaned_on = today()
+    db.execute(
+        delete(TravelRateCount).where(
+            TravelRateCount.created_at < datetime.now(KST).replace(tzinfo=None) - timedelta(days=2)
+        )
+    )
+
+
+def take(limits: list[Limit]) -> None:
+    """모두 한도 안이면 하나씩 올립니다. 하나라도 찼으면 아무것도 올리지 않고 429와 그 한도의 안내 문구를 돌려줍니다."""
+    limits = [item for item in limits if item.limit > 0]
+    if not limits:
         return
-    now = time.time() if now is None else now
+    try:
+        with SessionLocal() as db:
+            _clean_old_rows(db)
+            rows = {
+                (row.key, row.period): row
+                for row in db.scalars(
+                    select(TravelRateCount).where(
+                        or_(*[
+                            and_(TravelRateCount.key == item.key, TravelRateCount.period == item.period)
+                            for item in limits
+                        ])
+                    )
+                )
+            }
+            for item in limits:
+                row = rows.get((item.key, item.period))
+                if row is not None and row.count >= item.limit:
+                    raise HTTPException(429, item.message)
+            for item in limits:
+                row = rows.get((item.key, item.period))
+                if row is None:
+                    db.add(TravelRateCount(
+                        key=item.key, period=item.period, count=1,
+                        created_at=datetime.now(KST).replace(tzinfo=None),
+                    ))
+                else:
+                    # DB에서 더하게 해서, 동시에 온 요청이 서로의 값을 덮지 않게 합니다.
+                    row.count = TravelRateCount.count + 1
+            db.commit()
+    except HTTPException:
+        raise
+    except Exception:
+        # 세지 못했다고 답변까지 막지는 않습니다. 이때도 하루 비용 상한은 따로 지킵니다.
+        logger.exception("travel rate count failed")
 
-    with _lock:
-        if len(_hits) > 10_000:
-            # 오래된 주소를 지워 메모리가 계속 늘지 않게 합니다.
-            for key in [key for key, hits in _hits.items() if not hits or now - hits[-1] > DAY]:
-                del _hits[key]
 
-        hits = _hits.setdefault(ip, deque())
-        while hits and now - hits[0] > DAY:
-            hits.popleft()
-
-        if day_limit > 0 and len(hits) >= day_limit:
-            raise HTTPException(429, TOO_MANY_DAY, headers={"Retry-After": str(DAY)})
-        recent = sum(1 for hit in hits if now - hit < MINUTE)
-        if minute_limit > 0 and recent >= minute_limit:
-            raise HTTPException(429, TOO_MANY_MINUTE, headers={"Retry-After": str(MINUTE)})
-        hits.append(now)
-
-
-def reset_rate() -> None:
-    with _lock:
-        _hits.clear()
+def reset_counts() -> None:
+    """테스트용."""
+    global _cleaned_on
+    _cleaned_on = None
 
 
 # ---------- 하루 비용 상한 ----------
@@ -173,9 +292,55 @@ class UsageTracker(BaseCallbackHandler):
 usage_tracker = UsageTracker()
 
 
+# ---------- 새 브라우저 ID 발급 ----------
+
+TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+
+def passed_human_check(token: str | None, ip: str) -> bool:
+    """Cloudflare Turnstile 확인. TURNSTILE_SECRET_KEY가 없으면 확인하지 않고 통과시킵니다."""
+    secret = os.getenv("TURNSTILE_SECRET_KEY", "").strip()
+    if not secret:
+        return True
+    if not token:
+        return False
+    try:
+        response = httpx.post(
+            TURNSTILE_VERIFY_URL,
+            data={"secret": secret, "response": token, "remoteip": ip},
+            timeout=10,
+        )
+        return bool(response.json().get("success"))
+    except Exception:
+        logger.exception("turnstile verify failed")
+        return False
+
+
+def issue_visitor(request: Request, human_token: str | None = None) -> str:
+    """브라우저 ID를 내줍니다. 이미 가진 ID가 유효하면 그대로 돌려주고 발급 수로 세지 않습니다."""
+    current = request.headers.get("x-visitor-id")
+    if read_visitor(current):
+        return current
+    if enabled() and not has_dev_key(request):
+        take([Limit("new:" + _ip_key(request), hour_period(), new_id_hour_limit(), TOO_MANY_NEW_IDS)])
+        if not passed_human_check(human_token, client_ip(request)):
+            raise HTTPException(403, HUMAN_CHECK_FAILED)
+    return new_visitor_token()
+
+
 # ---------- 라우터에서 쓰는 의존성 ----------
 
 def guard(request: Request) -> None:
     """LLM을 부르는 주소 앞에 둡니다. 넘으면 429와 안내 문구를 돌려줍니다."""
     check_budget()
-    check_rate(client_ip(request))
+    if not enabled() or has_dev_key(request):
+        return
+    visitor = read_visitor(request.headers.get("x-visitor-id"))
+    if visitor is None:
+        raise HTTPException(401, VISITOR_REQUIRED)
+    take([
+        Limit("v:" + visitor, hour_period(), visitor_hour_limit(), TOO_MANY_HOUR),
+        Limit("v:" + visitor, day_period(), visitor_day_limit(), TOO_MANY_DAY),
+        Limit("ip:" + _ip_key(request), hour_period(), ip_hour_limit(), TOO_MANY_IP),
+        Limit("all", day_period(), total_day_limit(), BUDGET_EXCEEDED),
+    ])

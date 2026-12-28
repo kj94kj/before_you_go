@@ -52,7 +52,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    # X-Visitor-Id: 브라우저 ID, X-Dev-Key: 개발자 키 (services/travel/limits.py)
+    allow_headers=["Content-Type", "X-Visitor-Id", "X-Dev-Key"],
 )
 
 

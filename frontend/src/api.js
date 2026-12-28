@@ -21,6 +21,114 @@ const MESSAGES = {
   limit: '지금은 질문을 더 받을 수 없어요. 잠시 뒤 다시 시도해 주세요.',
 }
 
+// ---------- 브라우저 ID (로그인 대신 "한 사람"을 세는 기준) ----------
+// 서버가 서명해서 내준 값을 저장해 두고 질문마다 헤더로 보냅니다. 한쪽이 지워져도 남도록 두 곳에 둡니다.
+const VISITOR_KEY = 'byg_visitor'
+// 개발자 키: 주소 끝에 #dev=키 를 붙여 한 번 열면 이 브라우저에 저장되고, 그 뒤로는 질문 수 제한을 건너뜁니다.
+const DEV_KEY = 'byg_dev_key'
+// Cloudflare Turnstile(사람 확인) 사이트 키. 비워 두면 확인 없이 ID를 받습니다.
+const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY || ''
+
+function stored(key) {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function store(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // 저장 공간을 못 써도 계속합니다.
+  }
+}
+
+const devMatch = location.hash.match(/^#dev=(.+)$/)
+if (devMatch) {
+  store(DEV_KEY, decodeURIComponent(devMatch[1]))
+  history.replaceState(null, '', location.pathname + location.search)
+}
+
+function savedVisitor() {
+  const cookie = document.cookie.split('; ').find((item) => item.startsWith(`${VISITOR_KEY}=`))
+  return stored(VISITOR_KEY) || (cookie ? cookie.slice(VISITOR_KEY.length + 1) : null)
+}
+
+function saveVisitor(token) {
+  store(VISITOR_KEY, token)
+  document.cookie = `${VISITOR_KEY}=${token}; max-age=31536000; path=/; SameSite=Lax`
+}
+
+function requestHeaders() {
+  const headers = { 'Content-Type': 'application/json' }
+  const visitor = savedVisitor()
+  const devKey = stored(DEV_KEY)
+  if (visitor) headers['X-Visitor-Id'] = visitor
+  if (devKey) headers['X-Dev-Key'] = devKey
+  return headers
+}
+
+// 보이지 않는 사람 확인을 거쳐 토큰을 받습니다. 대부분 클릭 없이 끝나고, 필요할 때만 오른쪽 아래에 확인 상자가 뜹니다.
+function humanCheckToken() {
+  if (!TURNSTILE_SITE_KEY) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    const run = () => {
+      const box = document.createElement('div')
+      box.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:1000'
+      document.body.appendChild(box)
+      const finish = (token) => {
+        box.remove()
+        resolve(token)
+      }
+      window.turnstile.render(box, {
+        sitekey: TURNSTILE_SITE_KEY,
+        callback: finish,
+        'error-callback': () => finish(null),
+      })
+    }
+    if (window.turnstile) return run()
+    const script = document.createElement('script')
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+    script.onload = run
+    script.onerror = () => resolve(null)
+    document.head.appendChild(script)
+  })
+}
+
+let issuing = null
+
+// 저장된 ID가 없으면(또는 서버가 받아 주지 않았으면) 새로 받습니다.
+// 연결 문제면 그냥 넘어가서 질문 요청 쪽의 연결 오류 안내가 나오게 하고, 발급이 막혔으면 서버의 안내 문구를 보여 줍니다.
+function ensureVisitor(renew = false) {
+  if (!renew && savedVisitor()) return Promise.resolve()
+  if (!issuing) {
+    issuing = (async () => {
+      const token = await humanCheckToken()
+      let response
+      try {
+        response = await fetch(`${API_BASE}/travel/visitor`, {
+          method: 'POST',
+          headers: requestHeaders(),
+          body: JSON.stringify({ turnstile_token: token }),
+        })
+      } catch {
+        return
+      }
+      if (response.ok) {
+        saveVisitor((await response.json()).visitor_id)
+      } else if (response.status === 429 || response.status === 403) {
+        const detail = await response.json().then((body) => body.detail).catch(() => null)
+        throw new ChatError(typeof detail === 'string' ? detail : MESSAGES.limit, 'limit')
+      }
+    })().finally(() => {
+      issuing = null
+    })
+  }
+  return issuing
+}
+
 // 무료 서버는 한동안 요청이 없으면 잠들고, 깨는 데 1분쯤 걸립니다.
 // 화면을 열 때 가벼운 주소(/health)를 먼저 불러, 사용자가 질문을 적는 동안 서버가 깨어나게 합니다.
 // 깨어나는 중에 질문을 보내면, 깨어날 때까지 기다린 뒤 보냅니다(대기 제한 50초에 걸리지 않게).
@@ -73,22 +181,32 @@ export async function streamChat(body, onEvent, signal) {
     ])
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
 
-    resetTimer()
-    let response
-    try {
-      response = await fetch(`${API_BASE}/travel/chat/stream`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      })
-    } catch (error) {
-      if (signal?.aborted) throw error
-      throw new ChatError(timedOut ? MESSAGES.timeout : MESSAGES.network, timedOut ? 'timeout' : 'network')
+    await ensureVisitor()
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+
+    const post = async () => {
+      resetTimer()
+      try {
+        return await fetch(`${API_BASE}/travel/chat/stream`, {
+          method: 'POST',
+          headers: requestHeaders(),
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        })
+      } catch (error) {
+        if (signal?.aborted) throw error
+        throw new ChatError(timedOut ? MESSAGES.timeout : MESSAGES.network, timedOut ? 'timeout' : 'network')
+      }
+    }
+    let response = await post()
+    if (response.status === 401) {
+      // 서버가 저장된 ID를 받아 주지 않은 경우(예: 서버의 서명 키가 바뀜). 새로 받아 한 번만 더 보냅니다.
+      await ensureVisitor(true)
+      response = await post()
     }
 
     if (response.status === 429) {
-      // 요청 수 제한이나 하루 사용량 상한에 걸린 경우. 서버가 보낸 안내 문구를 그대로 보여 줍니다.
+      // 질문 수 제한이나 하루 사용량 상한에 걸린 경우. 서버가 보낸 안내 문구를 그대로 보여 줍니다.
       const detail = await response.json().then((body) => body.detail).catch(() => null)
       throw new ChatError(typeof detail === 'string' ? detail : MESSAGES.limit, 'limit')
     }

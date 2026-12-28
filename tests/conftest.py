@@ -17,10 +17,11 @@ def log_engine(monkeypatch):
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     monkeypatch.setattr(qa_log, "SessionLocal", sessionmaker(bind=engine))
-    # 사용량도 실제 DB에 쌓지 않습니다. 요청 수 제한과 비용 상한은 꺼 두고, 확인하는 테스트(test_travel_limits.py)만 켭니다.
+    # 사용량도 실제 DB에 쌓지 않습니다. 질문 수 제한과 비용 상한은 꺼 두고, 확인하는 테스트(test_travel_limits.py)만 켭니다.
     monkeypatch.setattr(limits, "SessionLocal", sessionmaker(bind=engine))
-    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "0")
-    monkeypatch.setenv("RATE_LIMIT_PER_DAY", "0")
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
     monkeypatch.setenv("DAILY_COST_LIMIT_USD", "0")
-    limits.reset_rate()
+    for name in ("DEV_BYPASS_KEY", "TURNSTILE_SECRET_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    limits.reset_counts()
     return engine

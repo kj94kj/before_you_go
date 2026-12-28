@@ -18,6 +18,11 @@ class TravelRequest(BaseModel):
     input_type: Literal["typed", "suggested", "persona"] = "typed"
 
 
+class VisitorRequest(BaseModel):
+    # Turnstile(사람 확인)을 켠 배포에서만 화면이 보냅니다.
+    turnstile_token: str | None = Field(default=None, max_length=4096)
+
+
 class FeedbackRequest(BaseModel):
     log_id: UUID
     rating: Literal["up", "down"]
