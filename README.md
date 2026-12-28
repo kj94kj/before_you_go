@@ -160,6 +160,7 @@ Render 무료 서버는 잠들었다 깨면 프로세스가 새로 뜹니다. �
 - OpenAI는 연습 검색의 임베딩만 두 번 부릅니다(합쳐서 몇 토큰이라 비용은 사실상 0). 답변용 LLM은 부르지 않고, LLM과의 첫 연결은 첫 질문 때 맺습니다. 미리 맺어도 몇 초 뒤 끊기기 때문입니다.
 - 준비가 끝나기 전에 질문이 오면 그 질문은 남은 준비를 기다립니다. 같은 준비를 두 번 하지 않습니다(`services/travel/once.py`).
 - 끄려면 환경변수 `TRAVEL_WARMUP=off`. 끄면 예전처럼 첫 질문 때 합니다.
+- 단계가 끝날 때마다 `travel warmup step done: embed=0.80s`처럼 로그가 남습니다. 한 단계가 30초 안에 안 끝나면 기다리기를 그만두고 `travel warmup step timed out: embed …` 아래에 멈춘 위치를 남깁니다. 실패하면 `travel warmup step failed: …`가 남습니다.
 - 끝나면 서버 로그에 한 줄이 남습니다: `travel warmup files=0.02s store=3.51s documents=1.38s embed=…s vector=…s keyword=…s`
 
 **문단 나누기는 빌드 때 미리 (`build_chunks.py`)**

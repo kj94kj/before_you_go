@@ -86,6 +86,31 @@ def test_warmup_continues_after_a_failed_step(monkeypatch):
     assert list(timings) == ["documents"]
 
 
+def test_warmup_gives_up_on_a_stuck_step_and_says_where(monkeypatch, caplog):
+    release = threading.Event()
+    done = []
+
+    def stuck():
+        release.wait()
+
+    monkeypatch.setattr(warmup, "STEP_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(warmup, "STEPS", [
+        ("files", lambda: done.append("files")), ("embed", stuck), ("vector", lambda: done.append("vector")),
+    ])
+
+    with caplog.at_level("INFO", logger="services.travel.warmup"):
+        timings = warmup.run()
+    release.set()
+
+    # 멈춘 단계를 끝없이 기다리지 않고, 끝난 단계까지만 기록합니다. 남은 단계는 하지 않습니다.
+    assert done == ["files"]
+    assert list(timings) == ["files"]
+    # 단계가 끝날 때마다, 그리고 멈췄을 때 멈춘 위치(stuck 함수)가 로그에 남습니다.
+    assert "travel warmup step done: files=" in caplog.text
+    assert "travel warmup step timed out: embed" in caplog.text
+    assert "release.wait()" in caplog.text
+
+
 def test_warmup_runs_in_background_and_can_be_turned_off(monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(warmup, "STEPS", [("documents", release.wait)])

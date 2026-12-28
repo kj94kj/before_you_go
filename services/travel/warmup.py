@@ -15,8 +15,10 @@ OpenAI는 연습 검색의 임베딩만 두 번 부릅니다(합쳐서 몇 토�
 """
 import logging
 import os
+import sys
 import threading
 import time
+import traceback
 
 from services.travel import country_names, mofa, parse, retrieval, store, translation
 
@@ -76,17 +78,52 @@ STEPS = [
 ]
 
 
-def run() -> dict[str, float]:
-    """준비를 차례로 합니다. 하나가 실패해도 나머지는 계속하고, 실패한 것은 첫 질문 때 원래대로 다시 시도됩니다."""
-    timings = {}
-    for name, step in STEPS:
+# 한 단계를 기다리는 최대 시간. Render 무료 서버에서 가장 긴 단계가 3~4초라서 넉넉하게 잡았습니다.
+STEP_TIMEOUT_SECONDS = 30
+
+
+def run_step(name: str, step) -> float | None:
+    """한 단계를 따로 스레드에서 돌리고 STEP_TIMEOUT_SECONDS 까지만 기다립니다.
+
+    끝나면 걸린 시간을, 실패하면 None 을 돌려줍니다. 시간 안에 안 끝나면 어디서 멈췄는지 로그에 남기고 TimeoutError 를 냅니다.
+    """
+    result = {}
+
+    def work():
         started = time.perf_counter()
         try:
             step()
         except Exception:
             logger.exception("travel warmup step failed: %s", name)
+            return
+        result["seconds"] = time.perf_counter() - started
+
+    thread = threading.Thread(target=work, name=f"travel-warmup-{name}", daemon=True)
+    thread.start()
+    thread.join(STEP_TIMEOUT_SECONDS)
+    if thread.is_alive():
+        frame = sys._current_frames().get(thread.ident)
+        stack = "".join(traceback.format_stack(frame)) if frame else "(알 수 없음)"
+        logger.warning("travel warmup step timed out: %s after %ss, stuck at:\n%s", name, STEP_TIMEOUT_SECONDS, stack)
+        raise TimeoutError(name)
+    return result.get("seconds")
+
+
+def run() -> dict[str, float]:
+    """준비를 차례로 합니다. 하나가 실패해도 나머지는 계속하고, 실패한 것은 첫 질문 때 원래대로 다시 시도됩니다.
+
+    단계가 끝날 때마다 로그를 남깁니다. 한 단계가 멈추면 남은 단계는 하지 않습니다(같은 곳에서 또 멈출 수 있어서).
+    """
+    timings = {}
+    for name, step in STEPS:
+        try:
+            seconds = run_step(name, step)
+        except TimeoutError:
+            break
+        if seconds is None:
             continue
-        timings[name] = time.perf_counter() - started
+        timings[name] = seconds
+        logger.info("travel warmup step done: %s=%.2fs", name, seconds)
     logger.info(
         "travel warmup %s",
         " ".join(f"{name}={seconds:.2f}s" for name, seconds in timings.items()) or "nothing done",
