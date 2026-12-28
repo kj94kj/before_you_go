@@ -71,6 +71,9 @@ function requestHeaders() {
 }
 
 // 보이지 않는 사람 확인을 거쳐 토큰을 받습니다. 대부분 클릭 없이 끝나고, 필요할 때만 오른쪽 아래에 확인 상자가 뜹니다.
+// 확인이 한 번 실패해도 Turnstile이 스스로 다시 시도하므로 바로 포기하지 않고 이 시간까지 기다립니다.
+const HUMAN_CHECK_TIMEOUT_MS = 30_000
+
 function humanCheckToken() {
   if (!TURNSTILE_SITE_KEY) return Promise.resolve(null)
   return new Promise((resolve) => {
@@ -78,14 +81,22 @@ function humanCheckToken() {
       const box = document.createElement('div')
       box.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:1000'
       document.body.appendChild(box)
+      let widget = null
       const finish = (token) => {
+        clearTimeout(giveUp)
+        if (widget !== null) window.turnstile.remove(widget)
         box.remove()
         resolve(token)
       }
-      window.turnstile.render(box, {
+      const giveUp = setTimeout(() => finish(null), HUMAN_CHECK_TIMEOUT_MS)
+      widget = window.turnstile.render(box, {
         sitekey: TURNSTILE_SITE_KEY,
         callback: finish,
-        'error-callback': () => finish(null),
+        'error-callback': (code) => {
+          // 원인을 찾을 수 있게 코드를 남깁니다. true 를 돌려주면 Turnstile이 다시 시도합니다.
+          console.warn('사람 확인(Turnstile) 오류:', code)
+          return true
+        },
       })
     }
     if (window.turnstile) return run()
@@ -105,14 +116,19 @@ function ensureVisitor(renew = false) {
   if (!renew && savedVisitor()) return Promise.resolve()
   if (!issuing) {
     issuing = (async () => {
-      const token = await humanCheckToken()
-      let response
-      try {
-        response = await fetch(`${API_BASE}/travel/visitor`, {
+      const request = async () => {
+        const token = await humanCheckToken()
+        return fetch(`${API_BASE}/travel/visitor`, {
           method: 'POST',
           headers: requestHeaders(),
           body: JSON.stringify({ turnstile_token: token }),
         })
+      }
+      let response
+      try {
+        response = await request()
+        // 사람 확인이 실패했으면 새 토큰으로 한 번만 더 해 봅니다(토큰은 한 번만 쓸 수 있습니다).
+        if (response.status === 403) response = await request()
       } catch {
         return
       }

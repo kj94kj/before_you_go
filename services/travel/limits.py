@@ -303,17 +303,25 @@ def passed_human_check(token: str | None, ip: str) -> bool:
     if not secret:
         return True
     if not token:
+        logger.warning("turnstile: no token from the browser")
         return False
-    try:
-        response = httpx.post(
-            TURNSTILE_VERIFY_URL,
-            data={"secret": secret, "response": token, "remoteip": ip},
-            timeout=10,
-        )
-        return bool(response.json().get("success"))
-    except Exception:
-        logger.exception("turnstile verify failed")
-        return False
+    # 서버가 막 깨어난 직후에는 준비 작업(warmup)이 CPU를 쓰고 있어 Cloudflare 확인 요청이 늦거나 끊길 수 있습니다.
+    # 연결 문제일 때만 한 번 더 해 봅니다. Cloudflare가 "아니다"라고 답한 토큰은 다시 보내지 않습니다(한 번만 쓸 수 있음).
+    for attempt in range(2):
+        try:
+            response = httpx.post(
+                TURNSTILE_VERIFY_URL,
+                data={"secret": secret, "response": token, "remoteip": ip},
+                timeout=20,
+            )
+            result = response.json()
+        except Exception:
+            logger.exception("turnstile verify request failed (attempt %s)", attempt + 1)
+            continue
+        if not result.get("success"):
+            logger.warning("turnstile rejected the token: %s", result.get("error-codes"))
+        return bool(result.get("success"))
+    return False
 
 
 def issue_visitor(request: Request, human_token: str | None = None) -> str:

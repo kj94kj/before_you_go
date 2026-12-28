@@ -2,7 +2,7 @@
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -161,6 +161,22 @@ def test_human_check_when_turnstile_is_on(limited, monkeypatch):
     }
     assert failed.status_code == 403
     assert failed.json()["detail"] == limits.HUMAN_CHECK_FAILED
+
+
+def test_human_check_retries_once_when_cloudflare_is_unreachable(limited, monkeypatch):
+    monkeypatch.setenv("TURNSTILE_SECRET_KEY", "turnstile-secret")
+    answer = Mock()
+    answer.json.return_value = {"success": True}
+
+    # 서버가 막 깨어난 직후처럼 확인 요청이 한 번 끊겨도, 다시 해서 통과시킵니다.
+    with patch.object(limits.httpx, "post", side_effect=[TimeoutError(), answer]) as post:
+        passed = new_visitor(json={"turnstile_token": "from-browser"})
+    with patch.object(limits.httpx, "post", side_effect=TimeoutError()):
+        failed = new_visitor(json={"turnstile_token": "from-browser"})
+
+    assert passed.status_code == 200
+    assert post.call_count == 2
+    assert failed.status_code == 403
 
 
 def test_switch_off_removes_question_limits(monkeypatch):
