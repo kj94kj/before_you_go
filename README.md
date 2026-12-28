@@ -726,3 +726,4 @@ FCDO 문서에는 영국 면허로 운전할 수 있는지만 나와서, 프랑�
 출처 표기: Contains public sector information licensed under the Open Government Licence v3.0.
 한국 국민 기준 정보의 출처는 대한민국 외교부(공공데이터포털 data.go.kr)입니다.
 한국 면허 기준 정보의 출처는 한국도로교통공단 안전운전 통합민원(safedriving.or.kr)과 외교부 재외공관 공지입니다.
+
