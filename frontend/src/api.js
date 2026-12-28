@@ -175,11 +175,15 @@ export async function streamChat(body, onEvent, signal) {
 
   try {
     // 서버가 깨어나는 중이면 기다립니다. 실패해도 그대로 보내서 아래의 연결 오류 안내가 나오게 합니다.
+    // 기다리는 동안 화면이 "서버 준비 중" 안내를 띄우도록 waking / awake 를 알립니다(서버가 보내는 이벤트가 아닙니다).
+    const asleep = Date.now() - lastAwake >= AWAKE_FOR_MS
+    if (asleep) onEvent('waking', {})
     await Promise.race([
       wakeServer(),
       new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true })),
     ])
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    if (asleep) onEvent('awake', {})
 
     await ensureVisitor()
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -287,9 +291,13 @@ export async function sendFeedback(body) {
   }
 }
 
-/** 추천 질문 가이드(주제 9개와 자주 가는 나라). 실패하면 null 을 돌려주고 화면은 가이드 없이 동작합니다. */
+/**
+ * 추천 질문 가이드(주제 9개와 자주 가는 나라)의 최신 값. 서버가 깨어난 뒤에 받습니다.
+ * 실패하면 null 을 돌려주고 화면은 미리 넣어 둔 기본값(guideDefaults.json)을 그대로 씁니다.
+ */
 export async function fetchGuide() {
   try {
+    await wakeServer()
     const response = await fetch(`${API_BASE}/travel/guide`)
     return response.ok ? await response.json() : null
   } catch {

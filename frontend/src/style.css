@@ -239,6 +239,12 @@ a {
   animation: blink 1s steps(2) infinite;
 }
 
+.waking-note {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
 .typing {
   display: flex;
   gap: 5px;

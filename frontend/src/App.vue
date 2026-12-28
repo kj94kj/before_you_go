@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ChatError, fetchGuide, streamChat, wakeServer } from './api.js'
 import ChatMessage from './components/ChatMessage.vue'
+import defaultGuide from './guideDefaults.json'
 
 // 서버는 최근 6턴만 쓰므로 그만큼만 보냅니다.
 const HISTORY_TURNS = 6
@@ -17,14 +18,18 @@ const inputEl = ref(null)
 let abortController = null
 let nextId = messages.value.reduce((max, m) => Math.max(max, m.id), 0) + 1
 
-// 추천 질문 가이드: 주제 9개와 질문 문구는 서버(GET /travel/guide)에서 받습니다.
-const guide = ref(null)
+// 추천 질문 가이드: 주제 9개와 질문 문구. 잠든 서버가 깨어나는 1분 동안에도 버튼이 보이도록
+// 화면에 넣어 둔 기본값(guideDefaults.json)으로 시작하고, 서버(GET /travel/guide) 값이 오면 그것으로 바꿉니다.
+// 두 값이 같은지는 tests/test_travel.py 가 확인합니다. 주제를 바꿀 때는 services/travel/guide.py 와 함께 고칩니다.
+const guide = ref(defaultGuide)
 const guideCountry = ref('') // 첫 화면에서 고르거나 적은 나라
 const guideTopic = ref(null) // 첫 화면에서 고른 주제
 
 onMounted(async () => {
   wakeServer() // 잠든 서버를 미리 깨웁니다. 결과는 기다리지 않습니다.
-  guide.value = await fetchGuide()
+  const latest = await fetchGuide()
+  // 같으면 그대로 둡니다(버튼을 다시 그리지 않아 화면이 깜빡이지 않습니다).
+  if (latest && JSON.stringify(latest) !== JSON.stringify(guide.value)) guide.value = latest
 })
 
 // 대화 중에는 가장 최근에 답한 나라로 추천 질문을 만듭니다.
@@ -129,6 +134,7 @@ async function send(text, inputType = 'typed', topicId = null) {
     role: 'assistant',
     text: '',
     status: 'loading', // loading → streaming → done
+    waking: false, // 잠든 서버가 깨어나기를 기다리는 중 (질문은 깨어나면 자동으로 보냅니다)
     kind: 'answer', // answer | abstain | clarify | error
     source: null, // fcdo | mofa
     countryLabels: [], // 답한 나라의 한국어 이름 (추천 질문에 씀)
@@ -156,7 +162,9 @@ async function send(text, inputType = 'typed', topicId = null) {
     await streamChat(
       { question, history, input_type: inputType },
       (event, data) => {
-        if (event === 'search') {
+        if (event === 'waking' || event === 'awake') {
+          answer.waking = event === 'waking'
+        } else if (event === 'search') {
           answer.source = data.source
           answer.countryLabels = data.country_labels || []
           answer.notices = data.notices || []
@@ -197,6 +205,7 @@ async function send(text, inputType = 'typed', topicId = null) {
   } finally {
     answer.totalMs = Math.round(performance.now() - startedAt)
     answer.status = 'done'
+    answer.waking = false
     busy.value = false
     abortController = null
     scrollToBottom()

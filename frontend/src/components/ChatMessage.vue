@@ -119,6 +119,9 @@ function seconds(ms) {
         영국 외교부(FCDO) 권고 기준
       </span>
 
+      <p v-if="message.status === 'loading' && message.waking" class="waking-note" role="status">
+        서버를 깨우는 중이에요. 1분쯤 걸릴 수 있어요. 준비되면 질문을 자동으로 보낼게요.
+      </p>
       <div v-if="message.status === 'loading'" class="typing" aria-label="답변을 준비하고 있습니다">
         <span></span><span></span><span></span>
       </div>

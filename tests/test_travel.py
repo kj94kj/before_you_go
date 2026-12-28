@@ -456,6 +456,18 @@ def test_guide_lists_topics_with_country_slot():
     assert all("{country}" in topic["question"] for topic in topics)
 
 
+def test_frontend_default_guide_matches_server():
+    # 화면은 서버가 깨어나기 전에 frontend/src/guideDefaults.json 으로 버튼을 먼저 그립니다.
+    # services/travel/guide.py 의 TOPICS 나 COUNTRIES 를 바꾸면 이 파일도 같이 바꿔야 합니다.
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parent.parent / "frontend" / "src" / "guideDefaults.json"
+    defaults = json.loads(path.read_text(encoding="utf-8"))
+
+    assert defaults == client.get("/travel/guide").json(), "guideDefaults.json 이 서버의 가이드와 다릅니다"
+
+
 def test_notices_cover_korean_law_only():
     from services.travel.guide import notices_for, question_for
 

@@ -11,6 +11,7 @@ __pycache__/
 
 # 환경변수 및 비밀번호
 .env
+frontend/.env
 
 # IDE 설정
 .vscode/
