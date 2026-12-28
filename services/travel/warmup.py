@@ -5,8 +5,11 @@ Render 무료 서버는 잠들었다 깨면 프로세스가 새로 뜨기 때문
   없으면 나라별 JSON(226개, 16MB)의 HTML을 여기서 나눕니다. 나누는 쪽은 느린 서버에서 가장 오래 걸립니다.
 - store: 문서 DB(pgvector) 연결과 표 확인.
 - files: 나라 목록, 외교부 데이터, 번역 파일 읽기.
+- embed, vector, keyword: 연습 검색 한 번. 위 준비가 끝나도 첫 검색만 유독 느렸습니다(Render에서 7.98초, 두 번째는 1.13초).
+  질문을 벡터로 바꾸는 첫 호출, 문서 DB의 첫 검색, 키워드 검색 색인 만들기를 첫 질문 대신 여기서 치릅니다.
 
-별도 스레드에서 하므로 포트 열기와 /health 응답은 늦어지지 않습니다. OpenAI는 부르지 않습니다(비용 0).
+별도 스레드에서 하므로 포트 열기와 /health 응답은 늦어지지 않습니다.
+OpenAI는 연습 검색의 임베딩만 두 번 부릅니다(합쳐서 몇 토큰, 100만 번 켜져도 1달러 미만). 답변용 LLM은 부르지 않습니다.
 준비가 끝나기 전에 질문이 오면 그 질문은 남은 준비가 끝나기를 기다립니다. 같은 작업을 두 번 하지 않습니다(once.py).
 끄려면 환경변수 TRAVEL_WARMUP=off.
 """
@@ -15,7 +18,7 @@ import os
 import threading
 import time
 
-from services.travel import country_names, mofa, parse, store, translation
+from services.travel import country_names, mofa, parse, retrieval, store, translation
 
 
 logger = logging.getLogger(__name__)
@@ -42,8 +45,35 @@ def load_documents() -> None:
     parse.load_all_documents()
 
 
-# 짧은 것부터 합니다. 문단 나누기가 CPU를 오래 쓰므로 마지막에 둡니다.
-STEPS = [("files", load_files), ("store", connect_store), ("documents", load_documents)]
+# 연습 검색에 쓰는 검색어와 나라. 결과는 쓰지 않으므로 무엇이든 괜찮습니다.
+PRACTICE_QUERY = "crime"
+PRACTICE_COUNTRY = "japan"
+
+
+def embed_question() -> None:
+    """질문을 벡터로 바꾸는 첫 호출. 토큰 사전을 읽고 OpenAI에 처음 연결합니다."""
+    store.get_embeddings().embed_query(PRACTICE_QUERY)
+
+
+def search_vectors() -> None:
+    """문서 DB의 첫 검색. 실제 질문과 같은 길(나라 필터 + 벡터 색인)로 한 번 찾습니다."""
+    retrieval.vector_search(PRACTICE_QUERY, PRACTICE_COUNTRY, k=5)
+
+
+def search_keywords() -> None:
+    """키워드 검색(BM25)의 첫 검색. 색인은 나라마다 따로라서 이 나라 것만 만들어집니다."""
+    retrieval.keyword_search(PRACTICE_QUERY, PRACTICE_COUNTRY)
+
+
+# 읽기 준비를 먼저 하고, 그것들을 쓰는 연습 검색을 뒤에 둡니다. 단계마다 걸린 시간이 로그에 따로 남습니다.
+STEPS = [
+    ("files", load_files),
+    ("store", connect_store),
+    ("documents", load_documents),
+    ("embed", embed_question),
+    ("vector", search_vectors),
+    ("keyword", search_keywords),
+]
 
 
 def run() -> dict[str, float]:

@@ -44,6 +44,34 @@ def test_once_retries_after_failure():
     assert build() == "ok" and len(calls) == 2
 
 
+def test_warmup_does_a_practice_search_after_loading(monkeypatch):
+    calls = []
+
+    class FakeEmbeddings:
+        def embed_query(self, text):
+            calls.append(("embed", text))
+
+    monkeypatch.setattr(warmup, "load_files", lambda: calls.append("files"))
+    monkeypatch.setattr(warmup.store, "get_travel_store", lambda: calls.append("store"))
+    monkeypatch.setattr(warmup.parse, "load_all_documents", lambda: calls.append("documents"))
+    monkeypatch.setattr(warmup.store, "get_embeddings", lambda: FakeEmbeddings())
+    monkeypatch.setattr(warmup.retrieval, "vector_search", lambda query, slug, k: calls.append(("vector", query, slug)))
+    monkeypatch.setattr(warmup.retrieval, "keyword_search", lambda query, slug: calls.append(("keyword", query, slug)))
+    monkeypatch.setattr(warmup, "STEPS", [
+        ("files", warmup.load_files), ("store", warmup.connect_store), ("documents", warmup.load_documents),
+        ("embed", warmup.embed_question), ("vector", warmup.search_vectors), ("keyword", warmup.search_keywords),
+    ])
+
+    timings = warmup.run()
+
+    # 읽기 준비가 끝난 뒤에, 실제 질문과 같은 길로 한 번 검색합니다. 답변용 LLM은 부르지 않습니다.
+    assert calls == [
+        "files", "store", "documents",
+        ("embed", "crime"), ("vector", "crime", "japan"), ("keyword", "crime", "japan"),
+    ]
+    assert list(timings) == ["files", "store", "documents", "embed", "vector", "keyword"]
+
+
 def test_warmup_continues_after_a_failed_step(monkeypatch):
     done = []
 
