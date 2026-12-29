@@ -5,6 +5,8 @@ services:
     name: before-you-go-api
     runtime: python
     plan: free
+    # DB(Supabase)가 서울에 있어 가까운 싱가포르에 둡니다. 지역은 서비스를 만들 때만 정해지고, 만든 뒤에는 못 바꿉니다.
+    region: singapore
     # main 에 푸시해도 배포되지 않습니다. deploy 브랜치에 올릴 때만 배포됩니다.
     #   git push origin main:deploy
     branch: deploy
